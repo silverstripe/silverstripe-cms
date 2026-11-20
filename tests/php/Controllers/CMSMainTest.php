@@ -428,6 +428,7 @@ class CMSMainTest extends FunctionalTest
         $this->assertNull(parse_url($attributes['data-search-link'], PHP_URL_QUERY));
         $this->assertSame($controllerLink . 'duplicate', $attributes['data-url-duplicate']);
         $this->assertSame($controllerLink . 'duplicatewithchildren', $attributes['data-url-duplicatewithchildren']);
+        $this->assertSame($controllerLink . 'AddForm', $attributes['data-url-addform']);
     }
 
     public function testTreeViewMountElementHasSearchLink(): void

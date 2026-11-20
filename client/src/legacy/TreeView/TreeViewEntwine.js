@@ -114,11 +114,14 @@ jQuery.entwine('ss', ($) => {
           treeQueryString: getLinkQuery(this.attr('data-search-link')),
           duplicateUrl: this.attr('data-url-duplicate'),
           duplicateWithChildrenUrl: this.attr('data-url-duplicatewithchildren'),
+          addFormUrl: this.attr('data-url-addform'),
           getCurrentId,
           getQueryString: () => window.location.search,
           baseUrl: $('base').attr('href') || '',
           loadPanel: (url) => loadPanelAndReport($('.cms-container'), url),
-          postWrite: (url) => postWriteRequest($('.cms-container'), $.ajax, url, Config.get('SecurityID')),
+          postWrite: (url, fields) => (
+            postWriteRequest($('.cms-container'), $.ajax, url, Config.get('SecurityID'), fields)
+          ),
           showListView: (url) => {
             // client/src/legacy/CMSMain.js reads `ss.pages-view-type` to load the list view in place of the tree.
             localStorage.setItem('ss.pages-view-type', 'listview');

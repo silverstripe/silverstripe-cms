@@ -3,11 +3,13 @@
  * `SilverStripe\CMS\Controllers\PageTreeController` serves the requests.
  *
  * Departures from the legacy context menu in client/src/legacy/CMSMain.Tree.js:
- * - The menu sends a duplicate request as a POST outside the browser history. The legacy menu sent a GET through
- *   `loadPanel()`.
+ * - The menu sends a duplicate or add request as a POST outside the browser history. The legacy menu sent a GET
+ *   through `loadPanel()`.
  * - The menu shows Duplicate only when the member can duplicate the page.
  * - The menu shows "Show children as list" only on a page with children. The legacy menu showed that item on every
  *   page that the member could add children to.
+ * - The menu shows "Add new page here" on every page that the member can add children to. The legacy menu showed that
+ *   item only on a page with a page type to add.
  * - A page that the member cannot view has no menu.
  * - The first item does nothing on the current page, as a click on the page does.
  */
@@ -82,7 +84,7 @@ let isWritePending = false;
 // Post a write request outside the browser history, so Back and Forward cannot send the request again.
 // Return the request, or `false` when nothing is sent.
 // The `ajaxComplete` handler in admin's client/src/legacy/LeftAndMain.js follows the `X-ControllerURL` of the response.
-export function postWriteRequest(container, ajax, url, securityId) {
+export function postWriteRequest(container, ajax, url, securityId, fields = {}) {
   if (isWritePending || !container.checkCanNavigate()) {
     return false;
   }
@@ -98,8 +100,16 @@ export function postWriteRequest(container, ajax, url, securityId) {
       url,
       type: 'POST',
       headers: { 'X-Pjax': 'Content' },
-      data: { SecurityID: securityId },
-    }).always(() => setWritePending(false));
+      data: { ...fields, SecurityID: securityId },
+    })
+      // jQuery skips a callback registered after a `done` callback that throws, so `always` comes first.
+      .always(() => setWritePending(false))
+      .done((data, status, xhr) => {
+        // A form with a failed validation responds with the form and no `X-ControllerURL`.
+        if (!xhr.getResponseHeader('X-ControllerURL')) {
+          container.handleAjaxResponse(data, status, xhr);
+        }
+      });
   } catch (error) {
     setWritePending(false);
     throw error;
@@ -113,6 +123,7 @@ export function createCallbackProps({
   treeQueryString,
   duplicateUrl,
   duplicateWithChildrenUrl,
+  addFormUrl,
   getCurrentId,
   getQueryString,
   baseUrl,
@@ -142,6 +153,20 @@ export function createCallbackProps({
   };
   const duplicateItem = (item) => postWrite(joinUrlPaths(duplicateUrl, String(item.id)));
   const duplicateItemWithChildren = (item) => postWrite(joinUrlPaths(duplicateWithChildrenUrl, String(item.id)));
+  // `CMSMainAddForm` reads these fields. The legacy menu sent the same fields in the query string.
+  const addChildItem = (item, recordClass) => postWrite(addFormUrl, {
+    action_doAdd: '1',
+    ParentID: String(item.id),
+    RecordType: recordClass,
+    ParentModeField: 'child',
+  });
+  const fetchChildTypeMenuItems = (item) => fetchJsonKey('types', 'children', String(item.id), 'types')
+    .then((types) => types.map((type) => ({
+      id: type.recordClass,
+      label: type.title,
+      iconClassName: type.iconClasses,
+      onSelect: () => addChildItem(item, type.recordClass),
+    })));
 
   const getMenuItems = (item, { open }) => {
     if (!item.canView) {
@@ -161,6 +186,14 @@ export function createCallbackProps({
         id: 'show-as-list',
         label: i18n._t('CMS.ShowAsList', 'Show children as list'),
         onSelect: showAsList,
+      });
+    }
+    if (item.canAddChildren) {
+      menuItems.push({
+        id: 'add-child',
+        label: i18n._t('CMS.AddSubPage', 'Add new page here'),
+        loadItems: () => fetchChildTypeMenuItems(item),
+        emptyLabel: i18n._t('CMS.NO_PAGE_TYPES_ALLOWED', 'No page types allowed'),
       });
     }
     // `canDuplicate` matches the permission check of the duplicate actions.
