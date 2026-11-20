@@ -7,5 +7,7 @@ $ExtraTreeTools
     data-tree-id="$ModelClass.ATT"
     data-title-row-text="$CMSTreeTitle.ATT"
     data-search-link="$LinkWithSearch($Link('tree')).ATT"
+    data-url-duplicate="$Link('duplicate').ATT"
+    data-url-duplicatewithchildren="$Link('duplicatewithchildren').ATT"
     data-label="<%t SilverStripe\CMS\Controllers\CMSMain.SITE_PAGE_NAVIGATION 'Site Page Navigation' %>"
 ></div>

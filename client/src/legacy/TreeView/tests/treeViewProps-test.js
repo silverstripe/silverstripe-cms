@@ -1,6 +1,12 @@
 /* global jest, test, expect, beforeEach */
 import backend from 'lib/Backend';
-import { createCallbackProps, createLoginDialogGuard, getLinkQuery, loadPanelAndReport } from '../treeViewProps';
+import {
+  createCallbackProps,
+  createLoginDialogGuard,
+  getLinkQuery,
+  loadPanelAndReport,
+  postWriteRequest,
+} from '../treeViewProps';
 
 jest.mock('lib/Backend', () => ({
   __esModule: true,
@@ -16,12 +22,15 @@ const baseItem = { id: 3, editUrl: 'admin/pages/edit/show/3?stage=Stage', listVi
 function makeProps(overrides = {}) {
   const options = {
     endpointUrl: 'admin/pages/tree',
+    duplicateUrl: 'admin/pages/duplicate',
+    duplicateWithChildrenUrl: 'admin/pages/duplicatewithchildren',
     getCurrentId: () => '12',
     getQueryString: () => '?locale=en_NZ',
     baseUrl: '/',
     loadPanel: jest.fn(() => true),
     showListView: jest.fn(),
     showLoginDialog: jest.fn(),
+    postWrite: jest.fn(),
     ...overrides,
   };
   return { props: createCallbackProps(options), options };
@@ -197,4 +206,142 @@ test.each([
   [undefined, ''],
 ])('getLinkQuery returns the query string of %p', (link, query) => {
   expect(getLinkQuery(link)).toBe(query);
+});
+
+// Describe menu items as `[id, label]` pairs, with the pairs of a submenu after its label.
+function describeMenu(menuItems) {
+  return menuItems.map(({ id, label, items }) => (items ? [id, label, describeMenu(items)] : [id, label]));
+}
+
+const duplicatePair = ['duplicate', 'Duplicate', [
+  ['duplicate-page', 'This page only'],
+  ['duplicate-with-children', 'This page and subpages'],
+]];
+
+test.each([
+  ['an editable page', { canEdit: true }, [['edit', 'View']]],
+  ['a page to add children to only', { canEdit: false, canAddChildren: true }, [['edit', 'View']]],
+  ['a read-only page', { canEdit: false }, [['edit', 'Edit']]],
+  ['a page with children', { canEdit: true, hasChildren: true }, [['edit', 'View'], ['show-as-list', 'Show children as list']]],
+  ['a page to duplicate', { canEdit: true, canDuplicate: true }, [['edit', 'View'], duplicatePair]],
+  ['a read-only page to duplicate', { canEdit: false, canDuplicate: true }, [['edit', 'Edit']]],
+  [
+    'a page to add children to only and to duplicate',
+    { canEdit: false, canAddChildren: true, canDuplicate: true },
+    [['edit', 'View'], duplicatePair],
+  ],
+  [
+    'a page with children to duplicate',
+    { canEdit: true, hasChildren: true, canDuplicate: true },
+    [['edit', 'View'], ['show-as-list', 'Show children as list'], duplicatePair],
+  ],
+  ['a page the member cannot view', { canView: false, canEdit: true, hasChildren: true, canDuplicate: true }, []],
+])('getMenuItems returns the items for %s', (description, permissions, expected) => {
+  const item = {
+    ...baseItem,
+    canView: true,
+    canAddChildren: false,
+    hasChildren: false,
+    canDuplicate: false,
+    ...permissions,
+  };
+  expect(describeMenu(makeProps().props.getMenuItems(item, { open: jest.fn() }))).toEqual(expected);
+});
+
+test('getMenuItems items open, list and duplicate the item they are selected on', () => {
+  const { props, options } = makeProps();
+  const item = { ...baseItem, canView: true, canEdit: true, hasChildren: true, canDuplicate: true };
+  const open = jest.fn();
+  const event = new MouseEvent('click');
+
+  const [editMenuItem, showAsListMenuItem, duplicateMenuItem] = props.getMenuItems(item, { open });
+  editMenuItem.onSelect(item, event);
+  expect(open).toHaveBeenCalledWith(item, event);
+  expect(options.loadPanel).not.toHaveBeenCalled();
+
+  showAsListMenuItem.onSelect(item, event);
+  expect(options.showListView).toHaveBeenCalledWith('/admin/pages?ParentID=3');
+
+  const [duplicatePageMenuItem, duplicateWithChildrenMenuItem] = duplicateMenuItem.items;
+  duplicatePageMenuItem.onSelect(item, event);
+  duplicateWithChildrenMenuItem.onSelect(item, event);
+  expect(options.postWrite.mock.calls).toEqual([
+    ['admin/pages/duplicate/3'],
+    ['admin/pages/duplicatewithchildren/3'],
+  ]);
+});
+
+// Create a jQuery-like `ajax` whose request settles when the test calls `settle()`.
+function makeAjax() {
+  let onSettle = () => {};
+  const request = {
+    always: (callback) => {
+      onSettle = callback;
+      return request;
+    },
+  };
+  return { ajax: jest.fn(() => request), request, settle: () => onSettle() };
+}
+
+// Create a jQuery-like container that records the class changes of its `.cms-content` element.
+function makeWriteContainer({ canNavigate = true } = {}) {
+  const classChanges = [];
+  const content = { toggleClass: (name, isOn) => classChanges.push([name, isOn]) };
+  return { classChanges, checkCanNavigate: jest.fn(() => canNavigate), find: jest.fn(() => content) };
+}
+
+test('postWriteRequest posts the security token as Pjax and shows the loading overlay until the request settles', () => {
+  const { ajax, request, settle } = makeAjax();
+  const container = makeWriteContainer();
+
+  expect(postWriteRequest(container, ajax, 'admin/pages/duplicate/3', 'a+b')).toBe(request);
+  expect(ajax.mock.calls).toEqual([[{
+    url: 'admin/pages/duplicate/3',
+    type: 'POST',
+    headers: { 'X-Pjax': 'Content' },
+    data: { SecurityID: 'a+b' },
+  }]]);
+  expect(container.find).toHaveBeenCalledWith('.cms-content');
+  expect(container.classChanges).toEqual([['loading', true]]);
+
+  settle();
+  expect(container.classChanges).toEqual([['loading', true], ['loading', false]]);
+});
+
+test('postWriteRequest sends nothing when the member cancels the unsaved-changes prompt', () => {
+  const { ajax } = makeAjax();
+  const container = makeWriteContainer({ canNavigate: false });
+
+  expect(postWriteRequest(container, ajax, 'admin/pages/duplicate/3', 'a+b')).toBe(false);
+  expect(ajax).not.toHaveBeenCalled();
+  expect(container.classChanges).toEqual([]);
+});
+
+test('postWriteRequest sends nothing while an earlier write is pending, and sends again after it settles', () => {
+  const { ajax, settle } = makeAjax();
+  const container = makeWriteContainer();
+
+  postWriteRequest(container, ajax, 'admin/pages/duplicate/3', 'a+b');
+  expect(postWriteRequest(makeWriteContainer(), ajax, 'admin/pages/duplicate/4', 'a+b')).toBe(false);
+  expect(ajax).toHaveBeenCalledTimes(1);
+
+  settle();
+  postWriteRequest(container, ajax, 'admin/pages/duplicate/4', 'a+b');
+  expect(ajax).toHaveBeenCalledTimes(2);
+  settle();
+});
+
+test('postWriteRequest clears the loading overlay and allows a later write when the request throws', () => {
+  const container = makeWriteContainer();
+  const throwOffline = jest.fn(() => {
+    throw new Error('offline');
+  });
+
+  expect(() => postWriteRequest(container, throwOffline, 'admin/pages/duplicate/3', 'a+b')).toThrow('offline');
+  expect(container.classChanges).toEqual([['loading', true], ['loading', false]]);
+
+  const { ajax, settle } = makeAjax();
+  postWriteRequest(container, ajax, 'admin/pages/duplicate/3', 'a+b');
+  expect(ajax).toHaveBeenCalledTimes(1);
+  settle();
 });
