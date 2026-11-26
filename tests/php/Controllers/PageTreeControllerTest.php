@@ -21,7 +21,9 @@ use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\TreeNodeDataExtens
 use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Injector\Injector;
+use SilverStripe\Dev\CliDebugView;
 use SilverStripe\Dev\FunctionalTest;
+use SilverStripe\ORM\Connect\Database;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\Hierarchy\Hierarchy;
 use SilverStripe\Security\SecurityToken;
@@ -433,6 +435,74 @@ class PageTreeControllerTest extends FunctionalTest
 
         CMSMain::add_extension(DenyAccessExtension::class);
         $this->assertSame(403, $this->ajaxGet('admin/pages/tree/children/0')->getStatusCode());
+    }
+
+    public static function provideApiReadChildrenQueryCount(): array
+    {
+        return [
+            'without hidden classes' => [[]],
+            'with hidden classes' => [[HiddenFromTreePage::class]],
+        ];
+    }
+
+    #[DataProvider('provideApiReadChildrenQueryCount')]
+    public function testApiReadChildrenQueryCount(array $hiddenClasses): void
+    {
+        Config::modify()->set(SiteTree::class, 'hide_from_cms_tree', $hiddenClasses);
+        $menuTitlePage = $this->objFromFixture(SiteTree::class, 'menuTitle');
+        $limitedParent = $this->objFromFixture(SiteTree::class, 'limitedParent');
+        for ($i = 1; $i <= 50; $i++) {
+            (new SiteTree(['Title' => "Child $i", 'ParentID' => $menuTitlePage->ID]))->write();
+        }
+        // Each listed node gets a child, so the count includes each query that runs only for a node with children.
+        $listed = SiteTree::get()->filter('ParentID', [$menuTitlePage->ID, $limitedParent->ID]);
+        foreach ($listed->column('ID') as $id) {
+            (new SiteTree(['Title' => "Grandchild of $id", 'ParentID' => $id]))->write();
+        }
+        // The check for the modified flag compares draft and live versions, so the test publishes each listed page
+        // and changes one draft in each list.
+        foreach ($listed as $page) {
+            $page->publishSingle();
+        }
+        foreach ([$menuTitlePage, $limitedParent] as $parent) {
+            $child = $listed->filter('ParentID', $parent->ID)->first();
+            $child->Content = '<p>Changed in draft</p>';
+            $child->write();
+        }
+        $this->logInWithPermission('CMS_ACCESS_CMSMain');
+        // This request fills the caches that every request shares, so both counts start from the same state.
+        $this->getNodes('admin/pages/tree/children/0');
+
+        $threeChildren = $this->countQueries('admin/pages/tree/children/' . $limitedParent->ID);
+        $fiftyChildren = $this->countQueries('admin/pages/tree/children/' . $menuTitlePage->ID);
+        $this->assertGreaterThan(0, $threeChildren);
+        $this->assertSame($threeChildren, $fiftyChildren);
+    }
+
+    /**
+     * Count the database queries of a request.
+     *
+     * With showqueries, Database::displayQuery() reports each query through CliDebugView, so the CliDebugView subclass
+     * below counts each query.
+     */
+    private function countQueries(string $url): int
+    {
+        $counter = new class extends CliDebugView {
+            public int $count = 0;
+
+            public function renderMessage($message, $caller, $showHeader = true)
+            {
+                if (is_a($caller['class'] ?? '', Database::class, true) && $caller['function'] === 'displayQuery') {
+                    $this->count++;
+                    return '';
+                }
+                return parent::renderMessage($message, $caller, $showHeader);
+            }
+        };
+        Injector::inst()->registerService($counter, CliDebugView::class);
+        $this->getNodes($url . '?showqueries=1');
+        Injector::inst()->unregisterNamedObject(CliDebugView::class);
+        return $counter->count;
     }
 
     public function testApiReadChildTypes(): void

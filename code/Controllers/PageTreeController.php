@@ -10,9 +10,12 @@ use SilverStripe\Control\HTTPResponse_Exception;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Convert;
 use SilverStripe\Core\Validation\ValidationException;
+use SilverStripe\Model\List\SS_List;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\DB;
 use SilverStripe\ORM\Hierarchy\Hierarchy;
+use SilverStripe\Security\InheritedPermissions;
+use SilverStripe\Security\PermissionCheckable;
 use SilverStripe\Security\SecurityToken;
 
 /**
@@ -51,6 +54,11 @@ class PageTreeController extends AdminController
 
     private ?CMSMain $cmsMain = null;
 
+    /**
+     * The number of children of each record that the tree lists, for a record with hide_from_cms_tree classes.
+     */
+    private array $treeChildrenCounts = [];
+
     public function index(HTTPRequest $request): void
     {
         $this->jsonError(404);
@@ -81,6 +89,7 @@ class PageTreeController extends AdminController
             $children = $children->exclude('ClassName', $hiddenClasses);
         }
 
+        $this->prepopulateTreeData($children);
         $nodes = [];
         foreach ($children as $child) {
             $nodes[] = $this->getTreeNodeData($child, $parent);
@@ -462,11 +471,72 @@ class PageTreeController extends AdminController
     private function getTreeChildrenCount(DataObject $node): int
     {
         /** @var DataObject&Hierarchy $node */
-        $hiddenClasses = $node->config()->get('hide_from_cms_tree');
-        if (!$hiddenClasses) {
+        if (!$node->config()->get('hide_from_cms_tree')) {
             return $node->numChildren();
         }
-        return $node->stageChildren(true)->exclude('ClassName', $hiddenClasses)->count();
+        if (!array_key_exists($node->ID, $this->treeChildrenCounts)) {
+            $this->prepopulateTreeChildrenCounts([$node]);
+        }
+        return $this->treeChildrenCounts[$node->ID];
+    }
+
+    /**
+     * Count the children without the hide_from_cms_tree classes, with one query for each list of hidden classes.
+     */
+    private function prepopulateTreeChildrenCounts(iterable $nodes): void
+    {
+        $groups = [];
+        foreach ($nodes as $node) {
+            $hiddenClasses = (array) $node->config()->get('hide_from_cms_tree');
+            if ($hiddenClasses) {
+                $key = implode(',', $hiddenClasses);
+                $groups[$key]['hiddenClasses'] = $hiddenClasses;
+                $groups[$key]['ids'][] = (int) $node->ID;
+            }
+        }
+        /** @var DataObject&Hierarchy $singleton */
+        $singleton = DataObject::singleton($this->getModelClass());
+        foreach ($groups as $group) {
+            $parentIDs = $singleton->stageChildren(true, true)
+                ->filter('ParentID', $group['ids'])
+                ->exclude('ClassName', $group['hiddenClasses'])
+                ->column('ParentID');
+            $counts = array_count_values($parentIDs);
+            foreach ($group['ids'] as $id) {
+                $this->treeChildrenCounts[$id] = $counts[$id] ?? 0;
+            }
+        }
+    }
+
+    /**
+     * Fill the caches of the child counts, the version numbers and the edit permissions, so these run no query for each
+     * child.
+     *
+     * A view check of a page with its own viewer groups still runs queries for each child.
+     */
+    private function prepopulateTreeData(SS_List $children): void
+    {
+        $ids = $children->column('ID');
+        if (empty($ids)) {
+            return;
+        }
+        $this->prepopulateTreeChildrenCounts($children);
+        /** @var DataObject&Hierarchy $singleton */
+        $singleton = DataObject::singleton($this->getModelClass());
+        $baseClass = $singleton->getHierarchyBaseClass();
+        $singleton->prepopulateTreeDataCache($ids, [
+            'childrenMethod' => $baseClass::config()->get('tree_children_method'),
+            'numChildrenMethod' => 'numChildren',
+        ]);
+        // This call counts the children again for the whole table and marks the cache complete. A count for $ids alone
+        // caches nothing for a childless record, so each childless record would run a query of its own.
+        Hierarchy::prepopulate_numchildren_cache($baseClass);
+        if (is_a($this->getModelClass(), PermissionCheckable::class, true)) {
+            $checker = $singleton->getPermissionChecker();
+            if ($checker instanceof InheritedPermissions) {
+                $checker->prePopulatePermissionCache(InheritedPermissions::EDIT, $ids);
+            }
+        }
     }
 
     /**
