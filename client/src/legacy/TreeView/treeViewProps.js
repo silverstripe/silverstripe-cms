@@ -12,6 +12,12 @@
  *   item only on a page with a page type to add.
  * - A page that the member cannot view has no menu.
  * - The first item does nothing on the current page, as a click on the page does.
+ *
+ * Departures from the legacy drag and drop in admin's client/src/legacy/LeftAndMain.Tree.js and its `canMove()` in
+ * client/src/legacy/CMSMain.Tree.js:
+ * - The home page prompt shows before the tree changes. The legacy tree moved the row first.
+ * - The tree reloads after every move. After a failed move, the toast shows the message from the server, where the
+ *   legacy toast showed the HTTP status text.
  */
 
 import backend from 'lib/Backend';
@@ -116,6 +122,20 @@ export function postWriteRequest(container, ajax, url, securityId, fields = {}) 
   }
 }
 
+// Post a move to `PageTreeController` as JSON. The token goes in a header because the controller reads no JSON field
+// for it. The `ajaxComplete` handler in admin's client/src/legacy/LeftAndMain.js shows the `X-Status` message as a
+// toast, and opens the log-in dialog when the session expired.
+export function postMoveRequest(ajax, url, securityId, move) {
+  return ajax({
+    url,
+    type: 'POST',
+    contentType: 'application/json',
+    dataType: 'json',
+    headers: { 'X-SecurityID': securityId },
+    data: JSON.stringify(move),
+  });
+}
+
 // Build the callback props of `TreeView`. `endpointUrl` is the URL of `PageTreeController`, and `treeQueryString` is
 // the query that `CMSMain::LinkWithSearch()` adds, as the legacy tree URL carried.
 export function createCallbackProps({
@@ -129,6 +149,10 @@ export function createCallbackProps({
   baseUrl,
   loadPanel,
   postWrite,
+  postMove,
+  confirm,
+  reload,
+  setCurrentParentId,
   showListView,
   showLoginDialog,
 }) {
@@ -219,11 +243,55 @@ export function createCallbackProps({
     return menuItems;
   };
 
+  // `SiteTree::updateTreeIconClasses()` gives the home page the `homepage` class.
+  const isHomePage = (item) => (item.iconClasses || '').split(/\s+/).includes('homepage');
+  const confirmHomePageMove = () => confirm({
+    title: i18n._t('CMS.RemoveHomePageWarningTitle', 'Remove your home page?'),
+    message: i18n._t(
+      'CMS.RemoveHomePageWarningMessage',
+      'Warning: This page is the home page. By changing the URL segment visitors will not be able to view it.'
+    ),
+    confirmText: i18n._t('CMS.RemoveHomePageWarningLabel', 'Remove'),
+    confirmColor: 'danger',
+  });
+
+  // The server checks the move again and responds with a message when it refuses the move.
+  const canDrop = (item, { parentId, parentItem }) => {
+    if (item.statusFlags?.some(({ key }) => key === 'archived')) {
+      return false;
+    }
+    if (parentItem && !parentItem.canAddChildren) {
+      return false;
+    }
+    return parentId !== 0 || Boolean(item.canBeRoot);
+  };
+
+  // Resolve to `false` after the member cancels the home page prompt, so the tree knows that nothing moved. Resolve
+  // after the move. Reject when the move fails.
+  const moveItem = async (item, { parentId, siblingIds }) => {
+    const isParentChange = Number(parentId) !== Number(item.parentId);
+    if (isParentChange && isHomePage(item) && !(await confirmHomePageMove())) {
+      return false;
+    }
+    try {
+      await postMove(joinUrlPaths(endpointUrl, String(item.id), 'move'), { parentId, siblingIds });
+      // The edit form posts its `ParentID` field on save. A stale value would move the page back.
+      if (String(item.id) === String(getCurrentId())) {
+        setCurrentParentId(parentId);
+      }
+      return true;
+    } finally {
+      reload();
+    }
+  };
+
   return {
     fetchChildren: (parentId) => fetchJsonKey('nodes', 'children', String(parentId)),
     fetchPath: (id) => fetchJsonKey('path', String(id)),
     onOpen: openItem,
     onShowAsList: showAsList,
     getMenuItems,
+    onMove: moveItem,
+    canDrop,
   };
 }

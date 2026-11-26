@@ -12,26 +12,26 @@ Feature: Sitetree
     And a "page" "Three"
     And I go to "/admin/pages"
 
-  # Skipped until the React page tree has drag and drop and batch actions
+  Scenario: Move pages by dragging them in the sitetree
+    Then the site tree order should be "--One,--Two,--Three"
+    And I should not see a ".status-badge--modified" element
+
+    # Drag and drop to reorder pages
+    When I drag the page "One" to the bottom of the page "Two"
+    Then I should see a "Reorganised the tree successfully." success toast
+    And the site tree order should be "--Two,--One,--Three"
+    And I should see a ".status-badge--modified" element
+    When I click on the ".toast__close" element
+
+    # Drag and drop to change the nesting level of pages
+    When I drag the page "Two" to the middle of the page "One"
+    Then I should see a "Reorganised the tree successfully." success toast
+    And the site tree order should be "--One,---Two,--Three"
+
+  # Skipped until the React page tree has batch actions
   # @modal is required to use "I confirm the dialog"
   @modal @skip
   Scenario: Operation sitetree
-
-    Then the site tree order should be "--One,--Two,--Three"
-    And I should not see a ".status-modified" element
-
-    # Drag and drop to reorder pages
-    When I drag the "#record-1 > a .text" element to the "#record-3 > a .text" element
-    And I wait for 3 seconds
-    Then the site tree order should be "--Two,--One,--Three"
-    And I should see a ".status-modified" element
-    When I click on the ".toast__close" element
-
-    # Drag and drop change nesting levels for pages
-    When I drag the "#record-2 > a .text" element to the "#record-1 > a .text" element
-    And I wait for 3 seconds
-    Then the site tree order should be "--One,---Two,--Three"
-    When I click on the ".toast__close" element
 
     # Publish pages in a batch
     When I press the "Batch actions" button
