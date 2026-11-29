@@ -12,21 +12,33 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import Config from 'lib/Config';
 import { loadComponent } from 'lib/Injector';
-import { createCallbackProps, loadPanelAndReport } from './treeViewProps';
+import { createCallbackProps, createLoginDialogGuard, getLinkQuery, loadPanelAndReport } from './treeViewProps';
 
-// Every mount shares this `reloadKey` value, so a tree that mounts again after a panel load keeps its loaded items.
+// Every mount shares `reloadKey` and `reloadIds`, so a tree that mounts again after a panel load keeps its loaded
+// items.
 let reloadKey = 0;
+let reloadIds = null;
 
 jQuery.entwine('ss', ($) => {
-  const showLoginDialog = () => {
-    // `.login-dialog` is in the page only while the log-in modal is open. The `.leftandmain__login-dialog` container
-    // stays after the modal closes. Admin's client/src/legacy/LeftAndMain.js sets both classes.
-    if (!$('.login-dialog').length) {
-      $('.cms-container').showLoginDialog();
-    }
-  };
+  // Admin's `showLoginDialog()` rebuilds the dialog and clears the log-in form on every call. Every mount shares one
+  // guard. Only `.login-dialog` shows the modal is open: the `.leftandmain__login-dialog` container stays after it
+  // closes (admin's client/src/legacy/LeftAndMain.js).
+  const showLoginDialog = createLoginDialogGuard({
+    isDialogShown: () => $('.login-dialog').length > 0,
+    show: () => $('.cms-container').showLoginDialog(),
+    requestFrame: (callback) => window.requestAnimationFrame(callback),
+  });
 
   const getCurrentId = () => $('.cms-edit-form :input[name=ID]').val();
+
+  // A panel such as a GridField item form replaces the tree, so the handler of `.cms-tree-view` misses its saves. The
+  // next mount then reloads the whole tree, as the legacy tree rendered again with each panel.
+  $(document).on('aftersubmitform', '.cms-container form', () => {
+    if (!$('.js-injector-boot .cms-tree-view').length) {
+      reloadKey += 1;
+      reloadIds = null;
+    }
+  });
 
   $('.js-injector-boot .cms-tree-view').entwine({
     ReactRoot: null,
@@ -63,7 +75,10 @@ jQuery.entwine('ss', ($) => {
     // This handler reloads the tree after the same event.
     'from .cms-container form': {
       onaftersubmitform() {
+        // Admin's `submitForm()` triggers this event on the form from the response. That form holds the saved record.
+        const savedId = parseInt(getCurrentId(), 10);
         reloadKey += 1;
+        reloadIds = savedId ? [savedId] : null;
         this.refresh();
       },
     },
@@ -90,6 +105,7 @@ jQuery.entwine('ss', ($) => {
         isSidePanel,
         ...createCallbackProps({
           endpointUrl: Config.getSection('SilverStripe\\CMS\\Controllers\\PageTreeController').url,
+          treeQueryString: getLinkQuery(this.attr('data-search-link')),
           getCurrentId,
           getQueryString: () => window.location.search,
           baseUrl: $('base').attr('href') || '',
@@ -114,7 +130,13 @@ jQuery.entwine('ss', ($) => {
 
       // `flushSync` renders the items before the browser paints the new panel.
       flushSync(() => {
-        root.render(<TreeView {...this.getTreeViewProps()} currentId={getCurrentId()} reloadKey={reloadKey} />);
+        root.render(
+          <TreeView
+            {...this.getTreeViewProps()}
+            currentId={getCurrentId()}
+            reloadKey={reloadKey}
+            reloadIds={reloadIds}
+          />);
       });
     },
   });

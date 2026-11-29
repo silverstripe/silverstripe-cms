@@ -1,6 +1,6 @@
 /* global jest, test, expect, beforeEach */
 import backend from 'lib/Backend';
-import { createCallbackProps, loadPanelAndReport } from '../treeViewProps';
+import { createCallbackProps, createLoginDialogGuard, getLinkQuery, loadPanelAndReport } from '../treeViewProps';
 
 jest.mock('lib/Backend', () => ({
   __esModule: true,
@@ -44,6 +44,19 @@ test('createCallbackProps fetches children and paths as XHR from the endpoint UR
   expect(backend.get.mock.calls).toEqual([
     ['admin/pages/tree/children/0', { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }],
     ['admin/pages/tree/14', { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }],
+  ]);
+});
+
+test('createCallbackProps adds the tree query string to the requests for children and paths', async () => {
+  backend.get.mockResolvedValue({ json: () => Promise.resolve({ nodes: [], path: [] }) });
+  const { props } = makeProps({ treeQueryString: 'ParentID=3&Scope=12' });
+
+  await props.fetchChildren(0);
+  await props.fetchPath(14);
+
+  expect(backend.get.mock.calls.map(([url]) => url)).toEqual([
+    'admin/pages/tree/children/0?ParentID=3&Scope=12',
+    'admin/pages/tree/14?ParentID=3&Scope=12',
   ]);
 });
 
@@ -132,4 +145,56 @@ test('onShowAsList opens the list view URL joined to the base', () => {
   const { props, options } = makeProps();
   props.onShowAsList(baseItem);
   expect(options.showListView).toHaveBeenCalledWith('/admin/pages?ParentID=3');
+});
+
+function makeLoginDialogGuard({ frameLimit } = {}) {
+  const frames = [];
+  let isShown = false;
+  const show = jest.fn();
+  const guard = createLoginDialogGuard({
+    isDialogShown: () => isShown,
+    show,
+    requestFrame: (callback) => frames.push(callback),
+    frameLimit,
+  });
+  const runFrame = () => frames.shift()();
+  return { guard, show, runFrame, setShown: (value) => { isShown = value; } };
+}
+
+test('createLoginDialogGuard shows the dialog once for failures before the dialog renders', () => {
+  const { guard, show, runFrame } = makeLoginDialogGuard();
+  guard();
+  runFrame();
+  guard();
+  guard();
+  expect(show).toHaveBeenCalledTimes(1);
+});
+
+test('createLoginDialogGuard shows the dialog again after it closes', () => {
+  const { guard, show, runFrame, setShown } = makeLoginDialogGuard();
+  guard();
+  setShown(true);
+  runFrame();
+  guard();
+  setShown(false);
+  guard();
+  expect(show).toHaveBeenCalledTimes(2);
+});
+
+test('createLoginDialogGuard shows the dialog again when it never renders within the frame limit', () => {
+  const { guard, show, runFrame } = makeLoginDialogGuard({ frameLimit: 2 });
+  guard();
+  runFrame();
+  runFrame();
+  guard();
+  expect(show).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  ['admin/pages/edit/tree?ParentID=3&Scope=12', 'ParentID=3&Scope=12'],
+  ['admin/pages/edit/tree?ParentID=3#top', 'ParentID=3'],
+  ['admin/pages/edit/tree', ''],
+  [undefined, ''],
+])('getLinkQuery returns the query string of %p', (link, query) => {
+  expect(getLinkQuery(link)).toBe(query);
 });
