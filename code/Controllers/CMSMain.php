@@ -83,6 +83,12 @@ class CMSMain extends LeftAndMain implements CurrentRecordIdentifier, Permission
      */
     public const CMS_RECORD_ICONS_ID = 'CMSRecordIcons';
 
+    /**
+     * Siblings whose sort values are read and written per query when the tree is reorganised, kept within the
+     * bound-parameter limits of every supported database
+     */
+    private const SIBLING_SORT_BATCH_SIZE = 300;
+
     private static string $url_segment = 'pages';
 
     private static string $url_rule = '/$Action/$ID/$OtherID';
@@ -807,6 +813,7 @@ class CMSMain extends LeftAndMain implements CurrentRecordIdentifier, Permission
         $sortChanged = $sortField && is_array($siblingIDs);
         if ($sortChanged) {
             $counter = 0;
+            $siblingSorts = [];
             foreach ($siblingIDs as $id) {
                 if ($id == $node->ID) {
                     $node->$sortField = ++$counter;
@@ -815,16 +822,12 @@ class CMSMain extends LeftAndMain implements CurrentRecordIdentifier, Permission
                         'TreeTitle' => $this->getRecordTreeMarkup($node),
                     ];
                 } elseif (is_numeric($id)) {
-                    // Nodes that weren't "actually moved" shouldn't be registered as
-                    // having been edited; do a direct SQL update instead
-                    ++$counter;
-                    $table = DataObject::getSchema()->baseDataTable($className);
-                    DB::prepared_query(
-                        "UPDATE \"$table\" SET \"$sortField\" = ? WHERE \"ID\" = ?",
-                        [$counter, $id]
-                    );
+                    $siblingSorts[(int) $id] = ++$counter;
                 }
             }
+            // Nodes that weren't "actually moved" shouldn't be registered as
+            // having been edited; do a direct SQL update instead
+            $this->updateSiblingSorts(DataObject::getSchema()->baseDataTable($className), $sortField, $siblingSorts);
 
             $this->getResponse()->addHeader(
                 'X-Status',
@@ -838,6 +841,45 @@ class CMSMain extends LeftAndMain implements CurrentRecordIdentifier, Permission
             ->getResponse()
             ->addHeader('Content-Type', 'application/json')
             ->setBody(json_encode($statusUpdates));
+    }
+
+    /**
+     * Write the sort value of each sibling whose stored value differs, without writing the records themselves.
+     * Moving a node usually shifts only the siblings between its old and new position, so the stored values are
+     * read first and the changed ones are written with one UPDATE per batch.
+     *
+     * @param array<int, int> $sortByID New sort value of each sibling, by ID
+     */
+    private function updateSiblingSorts(string $table, string $sortField, array $sortByID): void
+    {
+        foreach (array_chunk($sortByID, CMSMain::SIBLING_SORT_BATCH_SIZE, true) as $batch) {
+            $placeholders = DB::placeholders($batch);
+            $storedSorts = DB::prepared_query(
+                "SELECT \"ID\", \"$sortField\" FROM \"$table\" WHERE \"ID\" IN ($placeholders)",
+                array_keys($batch)
+            )->map();
+
+            $changed = [];
+            foreach ($batch as $id => $sort) {
+                if (array_key_exists($id, $storedSorts) && (int) $storedSorts[$id] !== $sort) {
+                    $changed[$id] = $sort;
+                }
+            }
+            if (empty($changed)) {
+                continue;
+            }
+
+            $cases = implode(' ', array_fill(0, count($changed), 'WHEN ? THEN ?'));
+            $parameters = [];
+            foreach ($changed as $id => $sort) {
+                array_push($parameters, $id, $sort);
+            }
+            DB::prepared_query(
+                "UPDATE \"$table\" SET \"$sortField\" = CASE \"ID\" $cases END"
+                . ' WHERE "ID" IN (' . DB::placeholders($changed) . ')',
+                array_merge($parameters, array_keys($changed))
+            );
+        }
     }
 
     /**

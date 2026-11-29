@@ -5,6 +5,7 @@ namespace SilverStripe\CMS\Tests\Controllers;
 use SilverStripe\CMS\Model\SiteTree;
 use SilverStripe\Dev\FunctionalTest;
 use SilverStripe\ORM\DataObject;
+use SilverStripe\ORM\Queries\SQLUpdate;
 
 /**
  * Tests for tree-operations refactored out of LeftAndMain
@@ -79,6 +80,56 @@ class CMSTreeTest extends FunctionalTest
         $this->assertEquals(1, $page31->Sort, 'Children pages before insertaion are unaffected');
         $this->assertEquals(2, $page2->Sort, 'Moved page is correctly sorted');
         $this->assertEquals(3, $page32->Sort, 'Children pages after insertion are resorted');
+    }
+
+
+    public function testSaveTreeNodeMovingToTheTopRenumbersEverySibling()
+    {
+        $this->logInWithPermission('ADMIN');
+        $page3 = $this->objFromFixture(SiteTree::class, 'page3');
+        $children = [$this->objFromFixture(SiteTree::class, 'page31')];
+        for ($i = 3; $i <= 350; $i++) {
+            $child = SiteTree::create(['Title' => "Page 3.$i", 'ParentID' => $page3->ID, 'Sort' => $i]);
+            $child->write();
+            $children[] = $child;
+        }
+        $page32 = $this->objFromFixture(SiteTree::class, 'page32');
+        $siblingIDs = array_merge([$page32->ID], array_map(fn (SiteTree $child) => $child->ID, $children));
+
+        $response = $this->post('admin/pages/edit/savetreenode', [
+            'SiblingIDs' => $siblingIDs,
+            'ID' => $page32->ID,
+            'ParentID' => $page3->ID,
+        ]);
+
+        $this->assertEquals(200, $response->getStatusCode());
+        $sorts = SiteTree::get()->filter('ParentID', $page3->ID)->map('ID', 'Sort')->toArray();
+        $this->assertSame(range(1, count($siblingIDs)), array_map(fn ($id) => (int) $sorts[$id], $siblingIDs));
+    }
+
+    public function testSaveTreeNodeRenumbersSiblingsWithGapsInTheirSort()
+    {
+        $this->logInWithPermission('ADMIN');
+        $page1 = $this->objFromFixture(SiteTree::class, 'page1');
+        $page2 = $this->objFromFixture(SiteTree::class, 'page2');
+        $page3 = $this->objFromFixture(SiteTree::class, 'page3');
+        $page4 = $this->objFromFixture(SiteTree::class, 'page4');
+        foreach ([$page1, $page2, $page4] as $index => $page) {
+            SQLUpdate::create('"SiteTree"', ['"Sort"' => ($index + 1) * 10], ['"ID"' => $page->ID])->execute();
+        }
+
+        $response = $this->post('admin/pages/edit/savetreenode', [
+            'SiblingIDs' => [$page1->ID, $page2->ID, $page3->ID, $page4->ID, 'not-an-id'],
+            'ID' => $page3->ID,
+            'ParentID' => 0,
+        ]);
+
+        $this->assertEquals(200, $response->getStatusCode());
+        $sorts = SiteTree::get()->filter('ParentID', 0)->map('ID', 'Sort')->toArray();
+        $this->assertEquals(1, $sorts[$page1->ID]);
+        $this->assertEquals(2, $sorts[$page2->ID]);
+        $this->assertEquals(3, $sorts[$page3->ID]);
+        $this->assertEquals(4, $sorts[$page4->ID]);
     }
 
 
