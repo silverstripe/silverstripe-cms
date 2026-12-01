@@ -30,6 +30,7 @@ use SilverStripe\Dev\CSSContentParser;
 use SilverStripe\Dev\FunctionalTest;
 use SilverStripe\Dev\TestOnly;
 use SilverStripe\Forms\FieldList;
+use SilverStripe\i18n\i18n;
 use SilverStripe\ORM\DataList;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\DB;
@@ -544,6 +545,37 @@ class CMSMainTest extends FunctionalTest
             $this->fail('Should not be able to create a Member object');
         } catch (HTTPResponse_Exception $e) {
             $this->assertEquals($controller->getResponse()->getStatusCode(), 302);
+        }
+    }
+
+    public function testGetNewItemURLSegmentAutoUpdateLocalized()
+    {
+        $oldLocale = i18n::get_locale();
+        i18n::set_locale('de_DE');
+
+        try {
+            $controller = CMSMain::create();
+            $controller->setRequest(Controller::curr()->getRequest());
+            $page = $controller->getNewItem('new-' . SiteTree::class . '-0', false);
+            $page->write();
+
+            // The edit form only updates the URL segment from the title while it starts with the default URL
+            $urlSegmentField = $page->getCMSFields()->dataFieldByName('URLSegment');
+            $this->assertStringStartsWith(
+                $urlSegmentField->getDefaultURL(),
+                $page->URLSegment,
+                'URL segment of a new page starts with the default URL'
+            );
+
+            $page->Title = 'Changed';
+            $page->write();
+            $this->assertEquals(
+                'changed',
+                $page->URLSegment,
+                'Auto-updates when the title of a new page is changed'
+            );
+        } finally {
+            i18n::set_locale($oldLocale);
         }
     }
 

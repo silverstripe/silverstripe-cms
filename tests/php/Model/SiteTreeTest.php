@@ -5,6 +5,7 @@ namespace SilverStripe\CMS\Tests\Model;
 use LogicException;
 use Psr\SimpleCache\CacheInterface;
 use ReflectionMethod;
+use SilverStripe\Admin\LeftAndMain;
 use SilverStripe\CMS\Model\RedirectorPage;
 use SilverStripe\CMS\Model\SiteTree;
 use SilverStripe\CMS\Model\VirtualPage;
@@ -1014,9 +1015,9 @@ class SiteTreeTest extends SapphireTest
     {
         $sitetree = new SiteTree();
         $sitetree->Title = _t(
-            'SilverStripe\\CMS\\Controllers\\CMSMain.NEWPAGE',
-            'New {pagetype}',
-            ['pagetype' => $sitetree->i18n_singular_name()]
+            LeftAndMain::class . '.NEW_RECORD',
+            'New {recordtype}',
+            ['recordtype' => $sitetree->i18n_singular_name()]
         );
         $sitetree->write();
         $this->assertEquals(
@@ -1049,13 +1050,13 @@ class SiteTreeTest extends SapphireTest
 
         $sitetree = new SiteTree();
         $sitetree->Title = _t(
-            'SilverStripe\\CMS\\Controllers\\CMSMain.NEWPAGE',
-            'New {pagetype}',
-            ['pagetype' => $sitetree->i18n_singular_name()]
+            LeftAndMain::class . '.NEW_RECORD',
+            'New {recordtype}',
+            ['recordtype' => $sitetree->i18n_singular_name()]
         );
         $sitetree->write();
         $this->assertEquals(
-            'neue-seite',
+            'seite-hinzufuegen',
             $sitetree->URLSegment,
             'Sets based on default title on first save'
         );
