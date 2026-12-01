@@ -88,6 +88,7 @@ it:
     SAVEDRAFT: Salva
     SEARCHRESULTS: 'Risultati della ricerca'
     SHOW_AS_LIST: 'Mostra come lista'
+    SITE_PAGE_NAVIGATION: 'Navigazione Pagine Sito'
     TOO_MANY_PAGES: 'Troppe pagine'
     TOO_MANY_RECORDS: 'Troppi record'
     TREE_NO_TITLE: '(nessun titolo)'
