@@ -5,6 +5,7 @@ namespace SilverStripe\CMS\Model;
 use Page;
 use Psr\SimpleCache\CacheInterface;
 use SilverStripe\Admin\CMSEditLinkExtension;
+use SilverStripe\Admin\LeftAndMain;
 use SilverStripe\Assets\Shortcodes\FileLinkTracking;
 use SilverStripe\CMS\Controllers\CMSMain;
 use SilverStripe\CMS\Controllers\CMSSiteTreeFilter;
@@ -1560,12 +1561,15 @@ class SiteTree extends DataObject implements PermissionProvider, i18nEntityProvi
         }
     }
 
+    /**
+     * Must match the default title of new pages set in CMSMain::getNewItem()
+     */
     private function getDefaultUrlSegment(): string
     {
         return $this->generateURLSegment(_t(
-            'SilverStripe\\CMS\\Controllers\\CMSMain.NEWPAGE',
-            'New {pagetype}',
-            ['pagetype' => $this->i18n_singular_name()]
+            LeftAndMain::class . '.NEW_RECORD',
+            'New {recordtype}',
+            ['recordtype' => $this->i18n_singular_name()]
         ));
     }
 
