@@ -50,10 +50,12 @@
     "redux-form": "^8.3.10"
   },
   "devDependencies": {
-    "@silverstripe/eslint-config": "^2",
+    "@babel/core": "^7.23.9",
+    "@silverstripe/eslint-config": "^2.1.0",
     "@silverstripe/webpack-config": "^3",
     "@testing-library/dom": "^10.4.0",
     "@testing-library/react": "^16.1.0",
+    "@types/react": "^18.2.25",
     "babel-jest": "^29.3.0",
     "copy-webpack-plugin": "^11.0.0",
     "core-js": "^3.26.0",
