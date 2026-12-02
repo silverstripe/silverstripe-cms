@@ -3,6 +3,8 @@ default:
     cms:
       paths:
         - "%paths.modules.cms%/tests/behat/features"
+      filters:
+        tags: "~@skip"
       contexts:
         - SilverStripe\Framework\Tests\Behaviour\FeatureContext
         - SilverStripe\Framework\Tests\Behaviour\CmsFormsContext
