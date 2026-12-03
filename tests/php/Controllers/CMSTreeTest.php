@@ -3,6 +3,7 @@
 namespace SilverStripe\CMS\Tests\Controllers;
 
 use SilverStripe\CMS\Model\SiteTree;
+use SilverStripe\CMS\Tests\Controllers\CMSTreeTest\SiblingSortRecorderExtension;
 use SilverStripe\Dev\FunctionalTest;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\Queries\SQLUpdate;
@@ -13,6 +14,19 @@ use SilverStripe\ORM\Queries\SQLUpdate;
 class CMSTreeTest extends FunctionalTest
 {
     protected static $fixture_file = 'CMSTreeTest.yml';
+
+    protected static $required_extensions = [
+        SiteTree::class => [
+            SiblingSortRecorderExtension::class,
+        ],
+    ];
+
+    protected function tearDown(): void
+    {
+        SiblingSortRecorderExtension::$watchedID = 0;
+        SiblingSortRecorderExtension::$siblingSorts = [];
+        parent::tearDown();
+    }
 
     public function testSaveTreeNodeSorting()
     {
@@ -82,7 +96,6 @@ class CMSTreeTest extends FunctionalTest
         $this->assertEquals(3, $page32->Sort, 'Children pages after insertion are resorted');
     }
 
-
     public function testSaveTreeNodeMovingToTheTopRenumbersEverySibling()
     {
         $this->logInWithPermission('ADMIN');
@@ -132,6 +145,31 @@ class CMSTreeTest extends FunctionalTest
         $this->assertEquals(4, $sorts[$page4->ID]);
     }
 
+    public function testSaveTreeNodeWritesEarlierSiblingsBeforeTheMovedNode()
+    {
+        $this->logInWithPermission('ADMIN');
+        $page1 = $this->objFromFixture(SiteTree::class, 'page1');
+        $page2 = $this->objFromFixture(SiteTree::class, 'page2');
+        $page3 = $this->objFromFixture(SiteTree::class, 'page3');
+        $page4 = $this->objFromFixture(SiteTree::class, 'page4');
+        SiblingSortRecorderExtension::$watchedID = $page3->ID;
+
+        $response = $this->post('admin/pages/edit/savetreenode', [
+            'SiblingIDs' => [$page4->ID, $page3->ID, $page1->ID, $page2->ID],
+            'ID' => $page3->ID,
+            'ParentID' => 0,
+        ]);
+
+        $this->assertEquals(200, $response->getStatusCode());
+        $sortsOnWrite = SiblingSortRecorderExtension::$siblingSorts;
+        $this->assertSame(1, $sortsOnWrite[$page4->ID], 'Siblings before the node are renumbered first');
+        $this->assertSame(2, $sortsOnWrite[$page3->ID], 'The node is written with its new sort');
+        $this->assertSame(1, $sortsOnWrite[$page1->ID], 'Siblings after the node are renumbered afterwards');
+        $this->assertSame(2, $sortsOnWrite[$page2->ID], 'Siblings after the node are renumbered afterwards');
+        $sorts = SiteTree::get()->filter('ParentID', 0)->map('ID', 'Sort')->toArray();
+        $this->assertEquals(3, $sorts[$page1->ID]);
+        $this->assertEquals(4, $sorts[$page2->ID]);
+    }
 
     /**
      * Test {@see CMSMain::updatetreenodes}
