@@ -362,14 +362,18 @@ class CMSMain extends LeftAndMain implements CurrentRecordIdentifier, Permission
         return $this->LinkRecordEdit($obj->ID);
     }
 
-    public function LinkRecordEdit($id = null)
+    public function LinkRecordEdit($id = null, bool $includeSearch = true)
     {
         if (!$id) {
             $id = $this->currentRecordID();
         }
-        return $this->LinkWithSearch(
-            Controller::join_links(CMSPageEditController::singleton()->Link('show'), $id)
-        );
+        $link = Controller::join_links(CMSPageEditController::singleton()->Link('show'), $id);
+
+        if ($includeSearch) {
+            return $this->LinkWithSearch($link);
+        }
+
+        return $link;
     }
 
     public function LinkRecordSettings()
@@ -1643,7 +1647,7 @@ class CMSMain extends LeftAndMain implements CurrentRecordIdentifier, Permission
                 /** @var DataObject&Hierarchy $item */
                 $title = sprintf(
                     '<a class="action-detail" href="%s">%s</a>',
-                    $this->LinkRecordEdit($item->ID),
+                    $this->LinkRecordEdit($item->ID, false),
                     $this->getRecordTreeMarkup($item) // returns HTML, does its own escaping
                 );
                 return $title . $this->getListViewBreadcrumbs($item);
