@@ -12,8 +12,9 @@ Feature: Sitetree
     And a "page" "Three"
     And I go to "/admin/pages"
 
+  # Skipped until the React page tree has drag and drop and batch actions
   # @modal is required to use "I confirm the dialog"
-  @modal
+  @modal @skip
   Scenario: Operation sitetree
 
     Then the site tree order should be "--One,--Two,--Three"
@@ -65,7 +66,7 @@ Feature: Sitetree
     When I go to "/admin/pages"
     Then I should not see "Three"
 
-    # Toggle list and tree views
+  Scenario: Toggle list and tree views
     Then I should not see a "#Form_ListViewForm_Record" element
     When I click on the "[data-view='listview']" element
     And I wait for 5 seconds

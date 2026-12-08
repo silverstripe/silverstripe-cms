@@ -15,6 +15,7 @@ use SilverStripe\CMS\Controllers\CMSSiteTreeFilter_StatusDeletedPages;
 use SilverStripe\CMS\Controllers\CMSSiteTreeFilter_StatusRemovedFromDraftPages;
 use SilverStripe\CMS\Model\RedirectorPage;
 use SilverStripe\CMS\Model\SiteTree;
+use SilverStripe\CMS\Tests\Controllers\CMSMainTest\LinkWithSearchExtension;
 use SilverStripe\CMS\Tests\Controllers\CMSMainTest\TestHierarchicalDataObject;
 use SilverStripe\CMS\Tests\Controllers\CMSMainTest\TestHierarchicalDataObjectWithSort;
 use SilverStripe\CMS\Tests\Controllers\CMSMainTest\TestStatusFlagsPage;
@@ -391,6 +392,56 @@ class CMSMainTest extends FunctionalTest
             $response,
             'Edit breadcrumb includes all pages up to the one being edited without a tob level Page'
         );
+    }
+
+    public static function provideTreeViewMountElement(): array
+    {
+        return [
+            'section with the tree view' => ['admin/pages'],
+            'deferred tree view' => ['admin/pages/treeview'],
+            'edit form side panel' => ['admin/pages/edit/show/%s'],
+        ];
+    }
+
+    #[DataProvider('provideTreeViewMountElement')]
+    public function testTreeViewMountElement(string $url): void
+    {
+        $page = $this->objFromFixture(SiteTree::class, 'page31');
+        $this->logInAs('admin');
+
+        $response = $this->get(sprintf($url, $page->ID));
+        $parser = new CSSContentParser($response->getBody());
+        // CSSContentParser::getBySelector() also matches a class that only starts with the name.
+        $mounts = $parser->getByXpath(
+            "//*[contains(concat(' ', normalize-space(@class), ' '), ' cms-tree-view ')]"
+        );
+
+        $this->assertCount(1, $mounts);
+        $attributes = [];
+        foreach ($mounts[0]->attributes() as $name => $value) {
+            $attributes[$name] = (string) $value;
+        }
+        $this->assertSame(SiteTree::class, $attributes['data-tree-id']);
+        $this->assertSame(SiteConfig::current_site_config()->Title, $attributes['data-title-row-text']);
+        $this->assertSame('Site Page Navigation', $attributes['data-label']);
+        $this->assertNull(parse_url($attributes['data-search-link'], PHP_URL_QUERY));
+    }
+
+    public function testTreeViewMountElementHasSearchLink(): void
+    {
+        CMSMain::add_extension(LinkWithSearchExtension::class);
+        $page = $this->objFromFixture(SiteTree::class, 'page31');
+        $this->logInAs('admin');
+
+        $response = $this->get('admin/pages/edit/show/' . $page->ID . '?ParentID=3&Unlisted=1');
+        $parser = new CSSContentParser($response->getBody());
+        $mounts = $parser->getByXpath(
+            "//*[contains(concat(' ', normalize-space(@class), ' '), ' cms-tree-view ')]"
+        );
+
+        $this->assertCount(1, $mounts);
+        $searchLink = (string) $mounts[0]['data-search-link'];
+        $this->assertSame('ParentID=3&Scope=12', parse_url($searchLink, PHP_URL_QUERY));
     }
 
     public function testBreadcrumbsHaveStatusFlags()
