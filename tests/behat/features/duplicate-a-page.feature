@@ -12,8 +12,7 @@ Feature: Duplicate a page
 		And the "page" "Page1b" is a child of the "page" "Page1"
 		And the "page" "Page1b1" is a child of the "page" "Page1b"
 
-	# Skipped until the React page tree has a context menu
-	@javascript @retry @skip
+	@javascript @retry
 	Scenario: I can duplicate a page in the pages section
 		When I go to "/admin/pages"
 		And I right click on "Page1" in the tree
@@ -25,6 +24,6 @@ Feature: Duplicate a page
 		And I press the "Publish" button
 		Then I should see "Page1" in the tree
 		And I should see "Duplicate Page" in the tree
-		When I follow "Duplicate Page"
-		Then I should see "Page1a"
-		And I should see "Page1b"
+		When I expand "Duplicate Page" in the tree
+		Then I should see "Page1a" in the tree
+		And I should see "Page1b" in the tree
