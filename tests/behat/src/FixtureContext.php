@@ -158,11 +158,11 @@ class FixtureContext extends BehatFixtureContext
     public function theSiteTreeOrderShouldBe($expected)
     {
         $js = <<<JS
-            jQuery('.jstree-no-checkboxes .item')
+            jQuery('.cms-tree-view .tree-view__item > .tree-view__link > .tree-view__title')
                 .map((i, el) => {
-                    let d = '';
-                    jQuery(el).parents('li').each(() => d += '-');
-                    return d + jQuery(el).html();
+                    let d = '-';
+                    jQuery(el).parents('.tree-view__item').each(() => d += '-');
+                    return d + jQuery(el).text();
                 })
                 .get()
                 .join()

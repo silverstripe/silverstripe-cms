@@ -63,8 +63,6 @@ Feature: Create a page
     Then I should see "Virtual Page" in the "#Form_AddForm_RecordType div.radio.selected" element
     Then the "Virtual Page" checkbox should be checked
 
-  # Skipped until the React page tree has a context menu
-  @skip
   Scenario: I can create a page using the context menu
     Given I am logged in as a member of "EDITOR" group
     When I go to "/admin/pages"
@@ -76,8 +74,6 @@ Feature: Create a page
     And the site tree order should be "--MyPage,---New Error Page,--MyVirtualPage"
     And I should see an edit page form
 
-  # Skipped until the React page tree has a context menu
-  @skip
   Scenario: Failed validation during page creation from the context menu shows the validation error
     Given I add an extension "SilverStripe\CMS\Tests\Behaviour\ValidationFailedAddPageExtension" to the "SilverStripe\CMS\Forms\CMSMainAddForm" class
     And I am logged in as a member of "EDITOR" group
