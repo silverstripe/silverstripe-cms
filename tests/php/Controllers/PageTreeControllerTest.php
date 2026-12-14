@@ -3,6 +3,7 @@
 namespace SilverStripe\CMS\Tests\Controllers;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionMethod;
 use ReflectionProperty;
 use SilverStripe\CMS\Controllers\CMSMain;
 use SilverStripe\CMS\Controllers\PageTreeController;
@@ -12,6 +13,8 @@ use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\EmptyTreeTitlePage
 use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\HiddenFromTreePage;
 use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\JsonErrorExtension;
 use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\NoChildrenPage;
+use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\OneChildTypePage;
+use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\RemoveChildTypeExtension;
 use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\TreeNodeDataExtension;
 use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Core\Config\Config;
@@ -30,6 +33,7 @@ class PageTreeControllerTest extends FunctionalTest
         NoChildrenPage::class,
         HiddenFromTreePage::class,
         EmptyTreeTitlePage::class,
+        OneChildTypePage::class,
     ];
 
     protected function setUp(): void
@@ -156,6 +160,9 @@ class PageTreeControllerTest extends FunctionalTest
             'record that is not a number' => ['abc', 400],
             'negative number' => ['-1', 400],
             'read action URL' => ['apiRead/1', 400],
+            'types of an unknown record' => ['children/999999/types', 404],
+            'types at the top level' => ['children/0/types', 404],
+            'types of a record that is not a number' => ['children/abc/types', 400],
         ];
     }
 
@@ -202,6 +209,7 @@ class PageTreeControllerTest extends FunctionalTest
             'record route' => ['admin/pages/tree/1'],
             'children action URL' => ['admin/pages/tree/apiReadChildren/0'],
             'read action URL' => ['admin/pages/tree/apiRead/1'],
+            'types route' => ['admin/pages/tree/children/1/types'],
         ];
     }
 
@@ -416,6 +424,59 @@ class PageTreeControllerTest extends FunctionalTest
         $this->assertSame(403, $this->ajaxGet('admin/pages/tree/children/0')->getStatusCode());
     }
 
+    public function testApiReadChildTypes(): void
+    {
+        $this->logInWithPermission('CMS_ACCESS_CMSMain');
+        $homeID = $this->idFromFixture(SiteTree::class, 'home');
+
+        $types = $this->getTypes($homeID);
+
+        $cmsMain = CMSMain::create();
+        $cmsMain->clearCache();
+        $legacyTypes = (new ReflectionMethod($cmsMain, 'getCreatableSubClasses'))
+            ->invoke($cmsMain, SiteTree::get()->byID($homeID));
+        $this->assertSame(array_column($legacyTypes, 'ClassName'), array_column($types, 'recordClass'));
+        $this->assertSame(array_column($legacyTypes, 'Title'), array_column($types, 'title'));
+        $this->assertSame(
+            [
+                'recordClass' => NoChildrenPage::class,
+                'title' => 'No Children Page',
+                'iconClasses' => 'record-icon font-icon-page '
+                    . 'class-SilverStripe_CMS_Tests_Controllers_PageTreeControllerTest_NoChildrenPage',
+            ],
+            array_column($types, null, 'recordClass')[NoChildrenPage::class]
+        );
+    }
+
+    public function testApiReadChildTypesFollowsAllowedChildren(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $oneChildTypeID = (new OneChildTypePage(['Title' => 'One child type']))->write();
+        $noChildrenID = (new NoChildrenPage(['Title' => 'No children']))->write();
+
+        $this->assertSame([NoChildrenPage::class], array_column($this->getTypes($oneChildTypeID), 'recordClass'));
+        $this->assertSame([], $this->getTypes($noChildrenID));
+    }
+
+    public function testApiReadChildTypesUpdateAllowedSubClassesHookRemovesAType(): void
+    {
+        SiteTree::add_extension(RemoveChildTypeExtension::class);
+        $this->logInWithPermission('CMS_ACCESS_CMSMain');
+
+        $types = $this->getTypes($this->idFromFixture(SiteTree::class, 'home'));
+
+        $this->assertNotEmpty($types);
+        $this->assertNotContains(NoChildrenPage::class, array_column($types, 'recordClass'));
+    }
+
+    public function testApiReadChildTypesOfAPageTheMemberCannotView(): void
+    {
+        $this->logInWithPermission('CMS_ACCESS_CMSMain');
+        $cannotViewID = $this->idFromFixture(SiteTree::class, 'cannotView');
+
+        $this->assertJsonError(403, $this->ajaxGet('admin/pages/tree/children/' . $cannotViewID . '/types'));
+    }
+
     private function ajaxGet(string $url): HTTPResponse
     {
         return $this->get($url, null, ['X-Requested-With' => 'XMLHttpRequest']);
@@ -424,6 +485,11 @@ class PageTreeControllerTest extends FunctionalTest
     private function getNodes(string $url): array
     {
         return $this->decodeSuccess($this->ajaxGet($url))['nodes'];
+    }
+
+    private function getTypes(int $parentID): array
+    {
+        return $this->decodeSuccess($this->ajaxGet('admin/pages/tree/children/' . $parentID . '/types'))['types'];
     }
 
     private function decodeSuccess(HTTPResponse $response): array

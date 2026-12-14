@@ -37,6 +37,7 @@ use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\DB;
 use SilverStripe\Security\Member;
 use SilverStripe\Security\Security;
+use SilverStripe\Security\SecurityToken;
 use SilverStripe\SiteConfig\SiteConfig;
 use SilverStripe\Versioned\RecursivePublishable;
 use SilverStripe\Versioned\Versioned;
@@ -397,14 +398,14 @@ class CMSMainTest extends FunctionalTest
     public static function provideTreeViewMountElement(): array
     {
         return [
-            'section with the tree view' => ['admin/pages'],
-            'deferred tree view' => ['admin/pages/treeview'],
-            'edit form side panel' => ['admin/pages/edit/show/%s'],
+            'section with the tree view' => ['admin/pages', 'admin/pages/'],
+            'deferred tree view' => ['admin/pages/treeview', 'admin/pages/'],
+            'edit form side panel' => ['admin/pages/edit/show/%s', 'admin/pages/edit/'],
         ];
     }
 
     #[DataProvider('provideTreeViewMountElement')]
-    public function testTreeViewMountElement(string $url): void
+    public function testTreeViewMountElement(string $url, string $controllerLink): void
     {
         $page = $this->objFromFixture(SiteTree::class, 'page31');
         $this->logInAs('admin');
@@ -425,6 +426,9 @@ class CMSMainTest extends FunctionalTest
         $this->assertSame(SiteConfig::current_site_config()->Title, $attributes['data-title-row-text']);
         $this->assertSame('Site Page Navigation', $attributes['data-label']);
         $this->assertNull(parse_url($attributes['data-search-link'], PHP_URL_QUERY));
+        $this->assertSame($controllerLink . 'duplicate', $attributes['data-url-duplicate']);
+        $this->assertSame($controllerLink . 'duplicatewithchildren', $attributes['data-url-duplicatewithchildren']);
+        $this->assertSame($controllerLink . 'AddForm', $attributes['data-url-addform']);
     }
 
     public function testTreeViewMountElementHasSearchLink(): void
@@ -442,6 +446,41 @@ class CMSMainTest extends FunctionalTest
         $this->assertCount(1, $mounts);
         $searchLink = (string) $mounts[0]['data-search-link'];
         $this->assertSame('ParentID=3&Scope=12', parse_url($searchLink, PHP_URL_QUERY));
+    }
+
+    public static function provideDuplicateActions(): array
+    {
+        return [
+            'duplicate' => ['duplicate'],
+            'duplicatewithchildren' => ['duplicatewithchildren'],
+        ];
+    }
+
+    #[DataProvider('provideDuplicateActions')]
+    public function testDuplicateActionsNeedTheSecurityTokenAndPermission(string $action): void
+    {
+        $page = $this->objFromFixture(SiteTree::class, 'page1');
+        $url = "admin/pages/$action/" . $page->ID;
+        $headers = ['X-Pjax' => 'Content', 'X-Requested-With' => 'XMLHttpRequest'];
+        $pageCount = SiteTree::get()->count();
+        SecurityToken::enable();
+
+        $this->logInAs('admin');
+        $response = $this->post($url, [], $headers);
+        $this->assertSame(400, $response->getStatusCode(), 'A request without the security token');
+        $this->assertSame($pageCount, SiteTree::get()->count());
+
+        $token = SecurityToken::inst()->getValue();
+        $this->logInAs('allcmssectionsuser');
+        $response = $this->post($url, ['SecurityID' => $token], $headers);
+        $this->assertSame(403, $response->getStatusCode(), 'A member who cannot create a page at the top level');
+        $this->assertSame($pageCount, SiteTree::get()->count());
+
+        $this->logInAs('admin');
+        $response = $this->post($url, ['SecurityID' => $token], $headers);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($pageCount + 1, SiteTree::get()->count());
+        $this->assertStringContainsString('admin/pages/edit/show/', $response->getHeader('X-ControllerURL'));
     }
 
     public function testBreadcrumbsHaveStatusFlags()

@@ -5,6 +5,7 @@ namespace SilverStripe\CMS\Controllers;
 use SilverStripe\Admin\AdminController;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
+use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Convert;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\Hierarchy\Hierarchy;
@@ -20,14 +21,17 @@ class PageTreeController extends AdminController
     private static string $url_segment = 'pages/tree';
 
     /**
-     * The routes match every HTTP method, so a request that is not GET gets a JSON 405.
+     * The routes match every HTTP method, so a request that is not GET gets a JSON 405. A route also matches a longer
+     * URL, so the types route comes before the children route.
      */
     private static array $url_handlers = [
+        'children/$ItemID/types' => 'apiReadChildTypes',
         'children/$ItemID' => 'apiReadChildren',
         '$ItemID!' => 'apiRead',
     ];
 
     private static array $allowed_actions = [
+        'apiReadChildTypes',
         'apiReadChildren',
         'apiRead',
     ];
@@ -69,6 +73,33 @@ class PageTreeController extends AdminController
             $nodes[] = $this->getTreeNodeData($child, $parent);
         }
         return $this->jsonSuccess(200, ['nodes' => $nodes, 'limited' => false]);
+    }
+
+    /**
+     * Respond with the page types that the member can create as children of a record.
+     *
+     * The list has the same types in the same order as the add page submenu of the legacy tree. A type has the icon
+     * classes of a node without updateTreeIconClasses(), which is a hook for records in the tree. The legacy submenu
+     * does not call that hook either.
+     */
+    public function apiReadChildTypes(HTTPRequest $request): HTTPResponse
+    {
+        $this->requireGetRequest($request);
+        $parent = $this->getRecordByID($this->getRequestID($request));
+        if (!$parent->canView()) {
+            $this->jsonError(403);
+        }
+
+        $types = [];
+        foreach ($this->getCreatableChildClasses($parent) as $class) {
+            $singleton = DataObject::singleton($class);
+            $types[] = [
+                'recordClass' => $class,
+                'title' => $singleton->i18n_singular_name(),
+                'iconClasses' => implode(' ', array_filter($this->getRecordIconClasses($singleton))),
+            ];
+        }
+        return $this->jsonSuccess(200, ['types' => $types]);
     }
 
     /**
@@ -231,13 +262,21 @@ class PageTreeController extends AdminController
      */
     private function getTreeNodeIconClasses(DataObject $node): string
     {
-        $iconClasses = [
-            'record-icon',
-            $this->getCMSMain()->getRecordIconCssClass($node),
-            'class-' . Convert::raw2htmlid(get_class($node)),
-        ];
+        $iconClasses = $this->getRecordIconClasses($node);
         $node->invokeWithExtensions('updateTreeIconClasses', $iconClasses);
         return implode(' ', array_filter($iconClasses));
+    }
+
+    /**
+     * Get the icon classes of a record or of a singleton.
+     */
+    private function getRecordIconClasses(DataObject $record): array
+    {
+        return [
+            'record-icon',
+            $this->getCMSMain()->getRecordIconCssClass($record),
+            'class-' . Convert::raw2htmlid(get_class($record)),
+        ];
     }
 
     private function getTreeNodeStatusFlags(DataObject $node): array
@@ -254,5 +293,28 @@ class PageTreeController extends AdminController
             ];
         }
         return $flags;
+    }
+
+    /**
+     * Get the classes that the member can create as children of a record.
+     *
+     * This method repeats CMSMain::getAllowedSubClasses() and CMSMain::getCreatableSubClasses(), so an override of
+     * either method in a CMSMain subclass does not apply here. Hierarchy::canCreate() applies allowed_children and
+     * canAddChildren() of the parent, so this method needs no check of its own.
+     *
+     * @return array<class-string<DataObject>>
+     */
+    private function getCreatableChildClasses(DataObject $parent): array
+    {
+        $modelClass = $this->getModelClass();
+        $classes = ClassInfo::getValidSubClasses($modelClass);
+        DataObject::singleton($modelClass)->invokeWithExtensions('updateAllowedSubClasses', $classes);
+        $creatableClasses = [];
+        foreach ($classes as $class) {
+            if (DataObject::singleton($class)->canCreate(null, ['Parent' => $parent])) {
+                $creatableClasses[] = $class;
+            }
+        }
+        return $creatableClasses;
     }
 }

@@ -12,7 +12,13 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import Config from 'lib/Config';
 import { loadComponent } from 'lib/Injector';
-import { createCallbackProps, createLoginDialogGuard, getLinkQuery, loadPanelAndReport } from './treeViewProps';
+import {
+  createCallbackProps,
+  createLoginDialogGuard,
+  getLinkQuery,
+  loadPanelAndReport,
+  postWriteRequest,
+} from './treeViewProps';
 
 // Every mount shares `reloadKey` and `reloadIds`, so a tree that mounts again after a panel load keeps its loaded
 // items.
@@ -106,10 +112,16 @@ jQuery.entwine('ss', ($) => {
         ...createCallbackProps({
           endpointUrl: Config.getSection('SilverStripe\\CMS\\Controllers\\PageTreeController').url,
           treeQueryString: getLinkQuery(this.attr('data-search-link')),
+          duplicateUrl: this.attr('data-url-duplicate'),
+          duplicateWithChildrenUrl: this.attr('data-url-duplicatewithchildren'),
+          addFormUrl: this.attr('data-url-addform'),
           getCurrentId,
           getQueryString: () => window.location.search,
           baseUrl: $('base').attr('href') || '',
           loadPanel: (url) => loadPanelAndReport($('.cms-container'), url),
+          postWrite: (url, fields) => (
+            postWriteRequest($('.cms-container'), $.ajax, url, Config.get('SecurityID'), fields)
+          ),
           showListView: (url) => {
             // client/src/legacy/CMSMain.js reads `ss.pages-view-type` to load the list view in place of the tree.
             localStorage.setItem('ss.pages-view-type', 'listview');
