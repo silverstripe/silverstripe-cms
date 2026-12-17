@@ -644,7 +644,7 @@ class SiteTree extends DataObject implements PermissionProvider, i18nEntityProvi
      * Get the absolute URL for this page on the Live site.
      *
      * @param bool $includeStageEqualsLive Whether to append the URL with ?stage=Live to force Live mode
-     * @return string
+     * @return string The absolute URL, or an empty string if this page has not been published
      */
     public function getAbsoluteLiveLink($includeStageEqualsLive = true)
     {
@@ -661,7 +661,7 @@ class SiteTree extends DataObject implements PermissionProvider, i18nEntityProvi
                 $link = Controller::join_links($link, '?stage=Live');
             }
         } else {
-            $link = null;
+            $link = '';
         }
 
         Versioned::set_reading_mode($oldReadingMode);
