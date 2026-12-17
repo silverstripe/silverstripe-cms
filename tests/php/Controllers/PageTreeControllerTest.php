@@ -8,6 +8,8 @@ use ReflectionProperty;
 use SilverStripe\CMS\Controllers\CMSMain;
 use SilverStripe\CMS\Controllers\PageTreeController;
 use SilverStripe\CMS\Model\SiteTree;
+use SilverStripe\CMS\Model\VirtualPage;
+use SilverStripe\CMS\Tests\Controllers\CMSTreeTest\SiblingSortRecorderExtension;
 use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\DenyAccessExtension;
 use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\EmptyTreeTitlePage;
 use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\HiddenFromTreePage;
@@ -19,15 +21,24 @@ use SilverStripe\CMS\Tests\Controllers\PageTreeControllerTest\TreeNodeDataExtens
 use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Injector\Injector;
+use SilverStripe\Dev\CliDebugView;
 use SilverStripe\Dev\FunctionalTest;
+use SilverStripe\ORM\Connect\Database;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\Hierarchy\Hierarchy;
+use SilverStripe\Security\SecurityToken;
 use SilverStripe\SiteConfig\SiteConfig;
 use SilverStripe\Versioned\Versioned;
 
 class PageTreeControllerTest extends FunctionalTest
 {
     protected static $fixture_file = 'PageTreeControllerTest.yml';
+
+    protected static $required_extensions = [
+        SiteTree::class => [
+            SiblingSortRecorderExtension::class,
+        ],
+    ];
 
     protected static $extra_dataobjects = [
         NoChildrenPage::class,
@@ -39,6 +50,8 @@ class PageTreeControllerTest extends FunctionalTest
     protected function setUp(): void
     {
         parent::setUp();
+        SiblingSortRecorderExtension::$watchedID = 0;
+        SiblingSortRecorderExtension::$siblingSorts = [];
 
         // Hierarchy never clears its static caches of tree children, so these caches keep values from the fixtures of
         // earlier tests.
@@ -424,6 +437,74 @@ class PageTreeControllerTest extends FunctionalTest
         $this->assertSame(403, $this->ajaxGet('admin/pages/tree/children/0')->getStatusCode());
     }
 
+    public static function provideApiReadChildrenQueryCount(): array
+    {
+        return [
+            'without hidden classes' => [[]],
+            'with hidden classes' => [[HiddenFromTreePage::class]],
+        ];
+    }
+
+    #[DataProvider('provideApiReadChildrenQueryCount')]
+    public function testApiReadChildrenQueryCount(array $hiddenClasses): void
+    {
+        Config::modify()->set(SiteTree::class, 'hide_from_cms_tree', $hiddenClasses);
+        $menuTitlePage = $this->objFromFixture(SiteTree::class, 'menuTitle');
+        $limitedParent = $this->objFromFixture(SiteTree::class, 'limitedParent');
+        for ($i = 1; $i <= 50; $i++) {
+            (new SiteTree(['Title' => "Child $i", 'ParentID' => $menuTitlePage->ID]))->write();
+        }
+        // Each listed node gets a child, so the count includes each query that runs only for a node with children.
+        $listed = SiteTree::get()->filter('ParentID', [$menuTitlePage->ID, $limitedParent->ID]);
+        foreach ($listed->column('ID') as $id) {
+            (new SiteTree(['Title' => "Grandchild of $id", 'ParentID' => $id]))->write();
+        }
+        // The check for the modified flag compares draft and live versions, so the test publishes each listed page
+        // and changes one draft in each list.
+        foreach ($listed as $page) {
+            $page->publishSingle();
+        }
+        foreach ([$menuTitlePage, $limitedParent] as $parent) {
+            $child = $listed->filter('ParentID', $parent->ID)->first();
+            $child->Content = '<p>Changed in draft</p>';
+            $child->write();
+        }
+        $this->logInWithPermission('CMS_ACCESS_CMSMain');
+        // This request fills the caches that every request shares, so both counts start from the same state.
+        $this->getNodes('admin/pages/tree/children/0');
+
+        $threeChildren = $this->countQueries('admin/pages/tree/children/' . $limitedParent->ID);
+        $fiftyChildren = $this->countQueries('admin/pages/tree/children/' . $menuTitlePage->ID);
+        $this->assertGreaterThan(0, $threeChildren);
+        $this->assertSame($threeChildren, $fiftyChildren);
+    }
+
+    /**
+     * Count the database queries of a request.
+     *
+     * With showqueries, Database::displayQuery() reports each query through CliDebugView, so the CliDebugView subclass
+     * below counts each query.
+     */
+    private function countQueries(string $url): int
+    {
+        $counter = new class extends CliDebugView {
+            public int $count = 0;
+
+            public function renderMessage($message, $caller, $showHeader = true)
+            {
+                if (is_a($caller['class'] ?? '', Database::class, true) && $caller['function'] === 'displayQuery') {
+                    $this->count++;
+                    return '';
+                }
+                return parent::renderMessage($message, $caller, $showHeader);
+            }
+        };
+        Injector::inst()->registerService($counter, CliDebugView::class);
+        $this->getNodes($url . '?showqueries=1');
+        Injector::inst()->unregisterNamedObject(CliDebugView::class);
+        return $counter->count;
+    }
+
     public function testApiReadChildTypes(): void
     {
         $this->logInWithPermission('CMS_ACCESS_CMSMain');
@@ -475,6 +556,292 @@ class PageTreeControllerTest extends FunctionalTest
         $cannotViewID = $this->idFromFixture(SiteTree::class, 'cannotView');
 
         $this->assertJsonError(403, $this->ajaxGet('admin/pages/tree/children/' . $cannotViewID . '/types'));
+    }
+
+    public function testApiMoveReordersTheSiblings(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        foreach (['limitedChild1', 'limitedChild2', 'limitedChild3'] as $name) {
+            $this->objFromFixture(SiteTree::class, $name)->publishSingle();
+        }
+        $parentID = $this->idFromFixture(SiteTree::class, 'limitedParent');
+        $movedID = $this->idFromFixture(SiteTree::class, 'limitedChild3');
+        $order = $this->idsOf(['limitedChild3', 'limitedChild1', 'limitedChild2']);
+
+        $response = $this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => $order]);
+
+        $this->assertSame(
+            ['id' => $movedID, 'parentId' => $parentID, 'modifiedIds' => [$movedID]],
+            $this->decodeSuccess($response)
+        );
+        $this->assertSame('Reorganised the tree successfully.', rawurldecode($response->getHeader('X-Status')));
+        $this->assertSame($order, $this->childIDs($parentID));
+        $nodes = $this->getNodes('admin/pages/tree/children/' . $parentID);
+        $this->assertSame($order, array_column($nodes, 'id'));
+        $this->assertSame(['modified'], array_column($this->findNode($nodes, 'limitedChild3')['statusFlags'], 'key'));
+        $this->assertSame([], $this->findNode($nodes, 'limitedChild1')['statusFlags']);
+    }
+
+    public function testApiMoveWritesEarlierSiblingsBeforeTheMovedRecord(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $parentID = $this->idFromFixture(SiteTree::class, 'limitedParent');
+        $movedID = $this->idFromFixture(SiteTree::class, 'limitedChild1');
+        SiblingSortRecorderExtension::$watchedID = $movedID;
+        [$child1ID, $child2ID, $child3ID] = $this->idsOf(['limitedChild1', 'limitedChild2', 'limitedChild3']);
+        $child2SortBefore = SiteTree::get()->byID($child2ID)->Sort;
+        $this->assertNotSame(2, SiteTree::get()->byID($child1ID)->Sort);
+        $this->assertNotSame(3, $child2SortBefore);
+
+        $this->decodeSuccess(
+            $this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => [$child3ID, $child1ID, $child2ID]])
+        );
+
+        $sortsOnWrite = SiblingSortRecorderExtension::$siblingSorts;
+        $this->assertSame(1, $sortsOnWrite[$child3ID], 'Siblings before the record are renumbered first');
+        $this->assertSame(2, $sortsOnWrite[$child1ID], 'The record is written with its new sort');
+        $this->assertSame($child2SortBefore, $sortsOnWrite[$child2ID], 'Siblings after the record are renumbered afterwards');
+        $this->assertSame([$child3ID, $child1ID, $child2ID], $this->childIDs($parentID));
+    }
+
+    public function testApiMoveToANewParentInOrder(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $parentID = $this->idFromFixture(SiteTree::class, 'parent');
+        $movedID = $this->idFromFixture(SiteTree::class, 'limitedChild1');
+        $order = $this->idsOf(['child', 'limitedChild1', 'cannotEdit']);
+
+        $this->decodeSuccess($this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => $order]));
+
+        $this->assertSame($order, $this->childIDs($parentID));
+    }
+
+    public function testApiMoveLeavesTheSortOfAPageUnderAnotherParent(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $parentID = $this->idFromFixture(SiteTree::class, 'limitedParent');
+        $movedID = $this->idFromFixture(SiteTree::class, 'limitedChild3');
+        $order = $this->idsOf(['limitedChild3', 'limitedChild1', 'limitedChild2', 'grandchild']);
+
+        $this->decodeSuccess($this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => $order]));
+
+        $this->assertSame($this->idsOf(['limitedChild3', 'limitedChild1', 'limitedChild2']), $this->childIDs($parentID));
+        $this->assertSame(1, SiteTree::get()->byID($this->idFromFixture(SiteTree::class, 'grandchild'))->Sort);
+    }
+
+    public function testApiMoveToANewParentWithoutSiblingsPutsTheRecordLast(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $parentID = $this->idFromFixture(SiteTree::class, 'parent');
+        $movedPage = $this->objFromFixture(SiteTree::class, 'limitedChild1');
+        $movedPage->Sort = 1;
+        $movedPage->write();
+        $movedID = $movedPage->ID;
+
+        $this->decodeSuccess($this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => null]));
+
+        $this->assertSame($this->idsOf(['child', 'cannotEdit', 'limitedChild1']), $this->childIDs($parentID));
+    }
+
+    public function testApiMoveOfAPageThatAVirtualPageCopiesSucceeds(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $movedID = $this->idFromFixture(SiteTree::class, 'limitedChild1');
+        (new VirtualPage(['Title' => 'Copy', 'CopyContentFromID' => $movedID]))->write();
+        $parentID = $this->idFromFixture(SiteTree::class, 'parent');
+
+        $response = $this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => null]);
+
+        $this->assertSame([$movedID], $this->decodeSuccess($response)['modifiedIds']);
+        $this->assertSame($parentID, SiteTree::get()->byID($movedID)->ParentID);
+    }
+
+    public static function provideApiMovePermissionErrors(): array
+    {
+        return [
+            'no permission to reorganise' => [
+                ['CMS_ACCESS_CMSMain'],
+                'limitedChild1',
+                'limitedParent',
+                'You do not have permission to rearange the tree. Your change was not saved.',
+            ],
+            'no permission at the top level' => [
+                ['CMS_ACCESS_CMSMain', 'SITETREE_REORGANISE'],
+                'limitedChild1',
+                null,
+                'You do not have permission to alter Top level records. Your change was not saved.',
+            ],
+            'no permission to edit the page' => [
+                ['CMS_ACCESS_CMSMain', 'SITETREE_REORGANISE'],
+                'cannotEdit',
+                'parent',
+                'You do not have permission to move this page. Your change was not saved.',
+            ],
+            'no permission to move a page off the top level' => [
+                ['CMS_ACCESS_CMSMain', 'SITETREE_REORGANISE'],
+                'menuTitle',
+                'parent',
+                'You do not have permission to alter Top level records. Your change was not saved.',
+            ],
+            'no permission to add children to the new parent' => [
+                ['CMS_ACCESS_CMSMain', 'SITETREE_REORGANISE'],
+                'limitedChild1',
+                'cannotEdit',
+                'You do not have permission to add or reorder children of this parent. Your change was not saved.',
+            ],
+        ];
+    }
+
+    #[DataProvider('provideApiMovePermissionErrors')]
+    public function testApiMovePermissionErrors(
+        array $permissions,
+        string $movedName,
+        ?string $parentName,
+        string $expectedMessage
+    ): void {
+        $config = SiteConfig::current_site_config();
+        $config->CanCreateTopLevelType = 'OnlyTheseUsers';
+        $config->write();
+        $this->logInWithPermission($permissions);
+        $movedID = $this->idFromFixture(SiteTree::class, $movedName);
+        $parentID = $parentName ? $this->idFromFixture(SiteTree::class, $parentName) : 0;
+        $version = SiteTree::get()->byID($movedID)->Version;
+
+        $response = $this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => null]);
+
+        $this->assertMoveError(403, $expectedMessage, $response);
+        $this->assertSame($version, SiteTree::get()->byID($movedID)->Version);
+    }
+
+    public function testApiMoveRefusesAReorderUnderAParentThatCannotHaveChildrenAdded(): void
+    {
+        $parentID = $this->idFromFixture(SiteTree::class, 'cannotEdit');
+        $movedID = (new SiteTree(['Title' => 'Editable child', 'ParentID' => $parentID, 'CanEditType' => 'LoggedInUsers']))
+            ->write();
+        $this->logInWithPermission(['CMS_ACCESS_CMSMain', 'SITETREE_REORGANISE']);
+        $version = SiteTree::get()->byID($movedID)->Version;
+
+        $response = $this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => [$movedID]]);
+
+        $this->assertMoveError(403, 'You do not have permission to add or reorder children of this parent. Your change was not saved.', $response);
+        $this->assertSame($version, SiteTree::get()->byID($movedID)->Version);
+    }
+
+    public function testApiMoveNeedsTheSecurityToken(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        SecurityToken::enable();
+        $movedID = $this->idFromFixture(SiteTree::class, 'limitedChild1');
+        $move = ['parentId' => 0, 'siblingIds' => null];
+
+        $this->assertMoveError(400, null, $this->postMove($movedID, $move));
+        $this->assertNotSame(0, SiteTree::get()->byID($movedID)->ParentID);
+
+        $this->decodeSuccess($this->postMove($movedID, $move, ['X-SecurityID' => SecurityToken::inst()->getValue()]));
+        $this->assertSame(0, SiteTree::get()->byID($movedID)->ParentID);
+    }
+
+    public function testApiMoveRefusedByAllowedChildren(): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $parentID = (new OneChildTypePage(['Title' => 'One child type']))->write();
+        $movedID = $this->idFromFixture(SiteTree::class, 'limitedChild1');
+
+        $response = $this->postMove($movedID, ['parentId' => $parentID, 'siblingIds' => [$movedID]]);
+
+        $this->assertMoveError(400, 'Model type "Page" not allowed as child of this parent record', $response);
+    }
+
+    public function testApiMoveRefusedByCanBeRoot(): void
+    {
+        Config::modify()->set(NoChildrenPage::class, 'can_be_root', false);
+        $this->logInWithPermission('ADMIN');
+        $movedID = (new NoChildrenPage([
+            'Title' => 'Not at the root',
+            'ParentID' => $this->idFromFixture(SiteTree::class, 'home'),
+        ]))->write();
+
+        $response = $this->postMove($movedID, ['parentId' => 0, 'siblingIds' => null]);
+
+        $this->assertMoveError(400, 'Model type "No Children Page" is not allowed on the root level', $response);
+    }
+
+    public static function provideApiMoveRequestErrors(): array
+    {
+        return [
+            'parent that is not a number' => [['parentId' => '1', 'siblingIds' => null]],
+            'no sibling IDs' => [['parentId' => 0]],
+            'sibling IDs without the moved record' => [['parentId' => 0, 'siblingIds' => [999999]]],
+            'a sibling ID that is not a number' => [['parentId' => 0], ['a']],
+            'a sibling ID given as a string' => [['parentId' => 0], ['5']],
+            'a sibling ID of zero' => [['parentId' => 0], [0]],
+        ];
+    }
+
+    #[DataProvider('provideApiMoveRequestErrors')]
+    public function testApiMoveRequestErrors(array $body, ?array $otherSiblingIDs = null): void
+    {
+        $this->logInWithPermission('ADMIN');
+        $homeID = $this->idFromFixture(SiteTree::class, 'home');
+        if ($otherSiblingIDs !== null) {
+            $body['siblingIds'] = [$homeID, ...$otherSiblingIDs];
+        }
+
+        $this->assertMoveError(400, null, $this->postMove($homeID, $body));
+    }
+
+    public function testApiMoveOnlyAllowsPost(): void
+    {
+        $this->logInWithPermission('ADMIN');
+
+        $homeID = $this->idFromFixture(SiteTree::class, 'home');
+        $this->assertMoveError(405, null, $this->ajaxGet('admin/pages/tree/' . $homeID . '/move'));
+    }
+
+    public function testApiReadChildrenCanBeRoot(): void
+    {
+        Config::modify()->set(NoChildrenPage::class, 'can_be_root', false);
+        $this->logInWithPermission('ADMIN');
+        $homeID = $this->idFromFixture(SiteTree::class, 'home');
+        $noChildrenID = (new NoChildrenPage(['Title' => 'No children', 'ParentID' => $homeID, 'Sort' => 1]))->write();
+        $virtualID = (new VirtualPage([
+            'Title' => 'Copy',
+            'ParentID' => $homeID,
+            'Sort' => 2,
+            'CopyContentFromID' => $noChildrenID,
+        ]))->write();
+        $emptyVirtualID = (new VirtualPage(['Title' => 'Empty copy', 'ParentID' => $homeID, 'Sort' => 3]))->write();
+
+        $nodes = array_column($this->getNodes('admin/pages/tree/children/' . $homeID), null, 'id');
+        $this->assertFalse($nodes[$noChildrenID]['canBeRoot']);
+        $this->assertFalse($nodes[$virtualID]['canBeRoot']);
+        $this->assertTrue($nodes[$emptyVirtualID]['canBeRoot']);
+    }
+
+    private function postMove(int $id, array $body, array $headers = []): HTTPResponse
+    {
+        return $this->post(
+            'admin/pages/tree/' . $id . '/move',
+            [],
+            ['X-Requested-With' => 'XMLHttpRequest', 'Content-Type' => 'application/json'] + $headers,
+            null,
+            json_encode($body)
+        );
+    }
+
+    private function childIDs(int $parentID): array
+    {
+        return array_map('intval', SiteTree::get()->filter('ParentID', $parentID)->sort('Sort')->column('ID'));
+    }
+
+    private function assertMoveError(int $code, ?string $message, HTTPResponse $response): void
+    {
+        $this->assertJsonError($code, $response);
+        $value = json_decode($response->getBody(), true)['errors'][0]['value'];
+        if ($message !== null) {
+            $this->assertSame($message, $value);
+        }
+        $this->assertSame($value, rawurldecode($response->getHeader('X-Status') ?? ''));
     }
 
     private function ajaxGet(string $url): HTTPResponse

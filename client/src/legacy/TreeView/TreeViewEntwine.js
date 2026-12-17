@@ -10,6 +10,7 @@ import jQuery from 'jquery';
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import reactConfirm from 'reactstrap-confirm';
 import Config from 'lib/Config';
 import { loadComponent } from 'lib/Injector';
 import {
@@ -17,6 +18,7 @@ import {
   createLoginDialogGuard,
   getLinkQuery,
   loadPanelAndReport,
+  postMoveRequest,
   postWriteRequest,
 } from './treeViewProps';
 
@@ -83,9 +85,7 @@ jQuery.entwine('ss', ($) => {
       onaftersubmitform() {
         // Admin's `submitForm()` triggers this event on the form from the response. That form holds the saved record.
         const savedId = parseInt(getCurrentId(), 10);
-        reloadKey += 1;
-        reloadIds = savedId ? [savedId] : null;
-        this.refresh();
+        this.reload(savedId ? [savedId] : null);
       },
     },
 
@@ -122,6 +122,10 @@ jQuery.entwine('ss', ($) => {
           postWrite: (url, fields) => (
             postWriteRequest($('.cms-container'), $.ajax, url, Config.get('SecurityID'), fields)
           ),
+          postMove: (url, move) => postMoveRequest($.ajax, url, Config.get('SecurityID'), move),
+          confirm: reactConfirm,
+          reload: () => this.reload(),
+          setCurrentParentId: (parentId) => $('.cms-edit-form :input[name=ParentID]').val(parentId),
           showListView: (url) => {
             // client/src/legacy/CMSMain.js reads `ss.pages-view-type` to load the list view in place of the tree.
             localStorage.setItem('ss.pages-view-type', 'listview');
@@ -130,6 +134,12 @@ jQuery.entwine('ss', ($) => {
           showLoginDialog,
         }),
       });
+      this.refresh();
+    },
+
+    reload(ids = null) {
+      reloadKey += 1;
+      reloadIds = ids;
       this.refresh();
     },
 

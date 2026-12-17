@@ -5,10 +5,14 @@ namespace SilverStripe\CMS\Tests\Behaviour;
 use Behat\Behat\Hook\Scope\BeforeScenarioScope;
 use Behat\Mink\Element\DocumentElement;
 use Behat\Mink\Element\NodeElement;
+use Behat\Mink\Selector\Xpath\Escaper;
+use Facebook\WebDriver\Remote\RemoteWebElement;
+use Facebook\WebDriver\WebDriverBy;
 use PHPUnit\Framework\Assert;
 use SilverStripe\BehatExtension\Context\BasicContext;
 use SilverStripe\BehatExtension\Context\FixtureContext as BehatFixtureContext;
 use SilverStripe\BehatExtension\Utility\StepHelper;
+use SilverStripe\MinkFacebookWebDriver\FacebookWebDriver;
 use SilverStripe\CMS\Model\RedirectorPage;
 use SilverStripe\CMS\Model\SiteTree;
 use SilverStripe\Core\ClassInfo;
@@ -169,5 +173,65 @@ class FixtureContext extends BehatFixtureContext
 JS;
         $actual = $this->getMainContext()->getSession()->evaluateScript($js);
         Assert::assertEquals($expected, $actual);
+    }
+
+    /**
+     * Drag a page in the page tree with the mouse to the top, middle or bottom of the row of another page.
+     *
+     * The tree drops the page before, inside or after the other page. Example:
+     * When I drag the page "One" to the bottom of the page "Two".
+     *
+     * Both rows must be in view, because the step moves the pointer by offsets and does not scroll.
+     *
+     * @When /^I drag the page "([^"]+)" to the (top|middle|bottom) of the page "([^"]+)"$/
+     */
+    public function iDragThePageToThePartOfThePage(string $title, string $part, string $targetTitle): void
+    {
+        $driver = $this->getMainContext()->getSession()->getDriver();
+        Assert::assertInstanceOf(FacebookWebDriver::class, $driver, 'Dragging a page needs a real browser');
+        $webDriver = $driver->getWebDriver();
+        $source = $webDriver->findElement(WebDriverBy::xpath($this->getTreeLinkXpath($title)));
+        $target = $webDriver->findElement(WebDriverBy::xpath($this->getTreeLinkXpath($targetTitle)));
+        // Both positions are read before the drag starts. A move to an element during the drag can scroll the page
+        // under dnd-kit, which measured the rows when the drag started.
+        $sourceCentre = $this->getElementCentre($source);
+        $targetCentre = $this->getElementCentre($target);
+        $edge = (int) floor($target->getSize()->getHeight() / 2) - 2;
+        $yOffset = ['top' => -$edge, 'middle' => 0, 'bottom' => $edge][$part];
+        $xMove = $targetCentre[0] - $sourceCentre[0];
+        $yMove = $targetCentre[1] + $yOffset - $sourceCentre[1];
+        // The first move starts the drag, which waits for the pointer to travel a few pixels. The tree reads the place
+        // under the pointer on the next animation frame, so each step waits before the next.
+        $steps = [
+            fn ($actions) => $actions->clickAndHold($source),
+            fn ($actions) => $actions->moveByOffset(0, 10),
+            fn ($actions) => $actions->moveByOffset($xMove, $yMove - 11),
+            fn ($actions) => $actions->moveByOffset(0, 1),
+            fn ($actions) => $actions->release(),
+        ];
+        foreach ($steps as $step) {
+            $step($webDriver->action())->perform();
+            usleep(200000);
+        }
+    }
+
+    /**
+     * @return array{int, int}
+     */
+    private function getElementCentre(RemoteWebElement $element): array
+    {
+        $location = $element->getLocation();
+        $size = $element->getSize();
+        return [
+            (int) round($location->getX() + $size->getWidth() / 2),
+            (int) round($location->getY() + $size->getHeight() / 2),
+        ];
+    }
+
+    private function getTreeLinkXpath(string $title): string
+    {
+        $literal = (new Escaper())->escapeLiteral($title);
+        return "//*[contains(@class, 'cms-tree-view')]//a[contains(@class, 'tree-view__link')]"
+            . "[.//*[contains(@class, 'tree-view__title')][normalize-space(.) = $literal]]";
     }
 }

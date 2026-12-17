@@ -5,6 +5,7 @@ import {
   createLoginDialogGuard,
   getLinkQuery,
   loadPanelAndReport,
+  postMoveRequest,
   postWriteRequest,
 } from '../treeViewProps';
 
@@ -18,6 +19,7 @@ beforeEach(() => {
 });
 
 const baseItem = { id: 3, editUrl: 'admin/pages/edit/show/3?stage=Stage', listViewUrl: 'admin/pages?ParentID=3' };
+const homePage = { ...baseItem, parentId: 0, iconClasses: 'record-icon font-icon-page homepage' };
 
 function makeProps(overrides = {}) {
   const options = {
@@ -32,6 +34,10 @@ function makeProps(overrides = {}) {
     showListView: jest.fn(),
     showLoginDialog: jest.fn(),
     postWrite: jest.fn(),
+    postMove: jest.fn(() => Promise.resolve({ id: 3 })),
+    confirm: jest.fn(() => Promise.resolve(true)),
+    reload: jest.fn(),
+    setCurrentParentId: jest.fn(),
     ...overrides,
   };
   return { props: createCallbackProps(options), options };
@@ -419,4 +425,120 @@ test('postWriteRequest posts the fields with the token, and shows a response wit
   postWriteRequest(container, ajax, 'admin/pages/duplicate/3', 'a+b');
   settle();
   expect(container.handleAjaxResponse).toHaveBeenCalledTimes(1);
+});
+
+test('postMoveRequest posts the move as JSON with the security token in a header', () => {
+  const request = {};
+  const ajax = jest.fn(() => request);
+
+  const move = { parentId: 2, siblingIds: [5, 3] };
+  expect(postMoveRequest(ajax, 'admin/pages/tree/3/move', 'a+b', move)).toBe(request);
+  expect(ajax.mock.calls).toEqual([[{
+    url: 'admin/pages/tree/3/move',
+    type: 'POST',
+    contentType: 'application/json',
+    dataType: 'json',
+    headers: { 'X-SecurityID': 'a+b' },
+    data: '{"parentId":2,"siblingIds":[5,3]}',
+  }]]);
+});
+
+test('onMove posts the parent and the sibling IDs to the move URL of the item, then reloads the tree', async () => {
+  let respond;
+  const postMove = jest.fn(() => new Promise((resolve) => {
+    respond = resolve;
+  }));
+  const { props, options } = makeProps({ postMove });
+
+  const move = props.onMove({ ...baseItem, parentId: 0 }, { parentId: 7, position: 'inside', targetId: 7, siblingIds: null });
+  await Promise.resolve();
+
+  expect(postMove.mock.calls).toEqual([['admin/pages/tree/3/move', { parentId: 7, siblingIds: null }]]);
+  expect(options.confirm).not.toHaveBeenCalled();
+  expect(options.reload).not.toHaveBeenCalled();
+
+  respond({ id: 3 });
+  await move;
+  expect(options.reload).toHaveBeenCalledTimes(1);
+});
+
+test('onMove rejects and still reloads the tree when the move fails', async () => {
+  const failure = { status: 403 };
+  const { props, options } = makeProps({ postMove: jest.fn(() => Promise.reject(failure)) });
+
+  await expect(props.onMove({ ...baseItem, parentId: 0 }, { parentId: 0, siblingIds: [3, 4] })).rejects.toBe(failure);
+
+  expect(options.reload).toHaveBeenCalledTimes(1);
+  expect(options.setCurrentParentId).not.toHaveBeenCalled();
+});
+
+test('onMove sets the ParentID field of the edit form only when the moved page is the open page', async () => {
+  const { props, options } = makeProps({ getCurrentId: () => '12' });
+
+  await props.onMove({ ...baseItem, parentId: 0 }, { parentId: 7, siblingIds: [3] });
+  expect(options.setCurrentParentId).not.toHaveBeenCalled();
+
+  await props.onMove({ ...baseItem, id: 12, parentId: 0 }, { parentId: 7, siblingIds: [12] });
+  expect(options.setCurrentParentId.mock.calls).toEqual([[7]]);
+});
+
+test('onMove asks before the home page moves to another parent, and Cancel sends nothing and resolves to false', async () => {
+  const { props, options } = makeProps({ confirm: jest.fn(() => Promise.resolve(false)) });
+
+  await expect(props.onMove(homePage, { parentId: 7, siblingIds: [3] })).resolves.toBe(false);
+
+  expect(options.confirm.mock.calls).toEqual([[{
+    title: 'Remove your home page?',
+    message: 'Warning: This page is the home page. By changing the URL segment visitors will not be able to view it.',
+    confirmText: 'Remove',
+    confirmColor: 'danger',
+  }]]);
+  expect(options.postMove).not.toHaveBeenCalled();
+  expect(options.reload).not.toHaveBeenCalled();
+});
+
+test('onMove moves the home page after the member confirms, and asks nothing for a reorder', async () => {
+  const { props, options } = makeProps();
+
+  await props.onMove(homePage, { parentId: 0, siblingIds: [4, 3] });
+  expect(options.confirm).not.toHaveBeenCalled();
+
+  await props.onMove(homePage, { parentId: 7, siblingIds: [3] });
+  expect(options.confirm).toHaveBeenCalledTimes(1);
+  expect(options.postMove).toHaveBeenCalledTimes(2);
+});
+
+test('canDrop refuses a parent that the member cannot add children to, and the top level for a page that cannot be root', () => {
+  const { props } = makeProps();
+  const item = { ...baseItem, canBeRoot: true };
+  const parent = { id: 7, canAddChildren: true };
+  const lockedParent = { id: 8, canAddChildren: false };
+  const childOfParent = { id: 9, parentId: 7 };
+  const childOfLockedParent = { id: 10, parentId: 8 };
+
+  expect(props.canDrop(item, { parentId: 7, position: 'inside', targetItem: parent, parentItem: parent })).toBe(true);
+  expect(props.canDrop(item, { parentId: 8, position: 'inside', targetItem: lockedParent, parentItem: lockedParent }))
+    .toBe(false);
+  expect(props.canDrop(item, { parentId: 7, position: 'after', targetItem: childOfParent, parentItem: parent }))
+    .toBe(true);
+  expect(props.canDrop(item, { parentId: 8, position: 'before', targetItem: childOfLockedParent, parentItem: lockedParent }))
+    .toBe(false);
+  expect(props.canDrop(item, { parentId: 8, position: 'after', targetItem: childOfLockedParent, parentItem: lockedParent }))
+    .toBe(false);
+  expect(props.canDrop(item, { parentId: 0, position: 'after', targetItem: lockedParent, parentItem: null })).toBe(true);
+  expect(props.canDrop({ ...item, canBeRoot: false }, { parentId: 0, position: 'before', targetItem: parent, parentItem: null }))
+    .toBe(false);
+  expect(props.canDrop({ ...item, canBeRoot: false }, { parentId: 7, position: 'inside', targetItem: parent, parentItem: parent }))
+    .toBe(true);
+});
+
+test('canDrop refuses every place for an archived page, as the legacy tree did', () => {
+  const { props } = makeProps();
+  const parent = { id: 7, canAddChildren: true };
+  const archived = { ...baseItem, canBeRoot: true, statusFlags: [{ key: 'archived', text: 'Archived' }] };
+  const modified = { ...baseItem, canBeRoot: true, statusFlags: [{ key: 'modified', text: 'Modified' }] };
+
+  expect(props.canDrop(archived, { parentId: 7, position: 'inside', targetItem: parent, parentItem: parent })).toBe(false);
+  expect(props.canDrop(archived, { parentId: 0, position: 'after', targetItem: parent, parentItem: null })).toBe(false);
+  expect(props.canDrop(modified, { parentId: 7, position: 'inside', targetItem: parent, parentItem: parent })).toBe(true);
 });

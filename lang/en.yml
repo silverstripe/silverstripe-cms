@@ -42,6 +42,8 @@ en:
     ArchiveWarningWithChildrenAndCampaigns: 'Warning: This page and all of its child pages will be unpublished and automatically removed from their associated {NumCampaigns} before being sent to the archive.\n\nAre you sure you want to proceed?'
     CANT_REORGANISE: 'You do not have permission to alter Top level pages. Your change was not saved.'
     CANT_REORGANISE2: 'You do not have permission to rearange the tree. Your change was not saved.'
+    CANT_REORGANISE_PAGE: 'You do not have permission to move this page. Your change was not saved.'
+    CANT_REORGANISE_PARENT: 'You do not have permission to add or reorder children of this parent. Your change was not saved.'
     CANT_REORGANISE_TOPLEVEL: 'You do not have permission to alter Top level records. Your change was not saved.'
     Cancel: Cancel
     ChoosePageParentMode: 'Choose where to create this page'

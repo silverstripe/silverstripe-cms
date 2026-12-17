@@ -3,40 +3,61 @@
 namespace SilverStripe\CMS\Controllers;
 
 use SilverStripe\Admin\AdminController;
+use SilverStripe\CMS\Model\VirtualPage;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
+use SilverStripe\Control\HTTPResponse_Exception;
 use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Convert;
+use SilverStripe\Core\Validation\ValidationException;
+use SilverStripe\Model\List\SS_List;
 use SilverStripe\ORM\DataObject;
+use SilverStripe\ORM\DB;
 use SilverStripe\ORM\Hierarchy\Hierarchy;
+use SilverStripe\Security\InheritedPermissions;
+use SilverStripe\Security\PermissionCheckable;
+use SilverStripe\Security\SecurityToken;
 
 /**
- * This controller serves JSON endpoints at admin/pages/tree that read the page tree of CMSMain.
+ * This controller serves JSON endpoints at admin/pages/tree that read and move the records in the page tree of CMSMain.
  *
  * @internal The React tree view in admin is the only supported client. The routes and the responses can change in a
  * minor release.
  */
 class PageTreeController extends AdminController
 {
+    /**
+     * Siblings whose sort values are written per query by a move, kept within the bound-parameter limits of every
+     * supported database.
+     */
+    private const SIBLING_SORT_BATCH_SIZE = 300;
+
     private static string $url_segment = 'pages/tree';
 
     /**
-     * The routes match every HTTP method, so a request that is not GET gets a JSON 405. A route also matches a longer
-     * URL, so the types route comes before the children route.
+     * The routes match every HTTP method, so a request with another method gets a JSON 405. A route also matches a
+     * longer URL, so the types route comes before the children route and the move route comes before the record route.
      */
     private static array $url_handlers = [
         'children/$ItemID/types' => 'apiReadChildTypes',
         'children/$ItemID' => 'apiReadChildren',
+        '$ItemID!/move' => 'apiMove',
         '$ItemID!' => 'apiRead',
     ];
 
     private static array $allowed_actions = [
         'apiReadChildTypes',
         'apiReadChildren',
+        'apiMove',
         'apiRead',
     ];
 
     private ?CMSMain $cmsMain = null;
+
+    /**
+     * The number of children of each record that the tree lists, for a record with hide_from_cms_tree classes.
+     */
+    private array $treeChildrenCounts = [];
 
     public function index(HTTPRequest $request): void
     {
@@ -68,6 +89,7 @@ class PageTreeController extends AdminController
             $children = $children->exclude('ClassName', $hiddenClasses);
         }
 
+        $this->prepopulateTreeData($children);
         $nodes = [];
         foreach ($children as $child) {
             $nodes[] = $this->getTreeNodeData($child, $parent);
@@ -120,6 +142,31 @@ class PageTreeController extends AdminController
     }
 
     /**
+     * Move a record to a parent and a position, as CMSMain::savetreenode() does.
+     *
+     * The JSON body has `parentId`, 0 for the top level, and `siblingIds`. The `siblingIds` value lists every child of
+     * the new parent in the new order, the moved record included. A `siblingIds` value of null puts the record last.
+     * The response has the `id` and the `parentId` of the record, and `modifiedIds` has the ID of the moved record. A
+     * success and an error both have a message in the X-Status header.
+     */
+    public function apiMove(HTTPRequest $request): HTTPResponse
+    {
+        try {
+            $response = $this->moveRecord($request);
+        } catch (HTTPResponse_Exception $exception) {
+            $errorResponse = $exception->getResponse();
+            $body = json_decode($errorResponse->getBody(), true);
+            $this->addStatusHeader($errorResponse, $body['errors'][0]['value'] ?? '');
+            throw $exception;
+        }
+        $this->addStatusHeader(
+            $response,
+            _t(CMSMain::class . '.REORGANISATIONSUCCESSFUL2', 'Reorganised the tree successfully.')
+        );
+        return $response;
+    }
+
+    /**
      * Check access as CMSMain does, so the permission codes of CMSMain and an alternateAccessCheck extension on CMSMain
      * apply to the tree too.
      */
@@ -163,9 +210,197 @@ class PageTreeController extends AdminController
             'canAddChildren' => (bool) $node->canAddChildren(),
             // CMSMain::duplicate() and CMSMain::duplicatewithchildren() make the same check.
             'canDuplicate' => (bool) $node->canCreate(null, ['Parent' => $parent]),
+            'canBeRoot' => $this->canBeRoot($node),
         ];
         $this->extend('updateTreeNodeData', $data, $node, $parent);
         return $data;
+    }
+
+    /**
+     * Check whether the record can be at the top level.
+     *
+     * A virtual page also needs a copied record that can be at the top level, as VirtualPage::validate() checks.
+     */
+    private function canBeRoot(DataObject $node): bool
+    {
+        if (!$node->config()->get('can_be_root')) {
+            return false;
+        }
+        if (!$node instanceof VirtualPage) {
+            return true;
+        }
+        $copied = $node->CopyContentFrom();
+        return !$copied->exists() || (bool) $copied->config()->get('can_be_root');
+    }
+
+    /**
+     * Check the request, then move the record and renumber the sort order of its siblings.
+     *
+     * The checks have the same order as in CMSMain::savetreenode(). This method never calls the
+     * updateSaveTreeNodeStatusUpdates() hook, because SiteTree implements that hook with a method that only CMSMain has.
+     */
+    private function moveRecord(HTTPRequest $request): HTTPResponse
+    {
+        if (!$request->isPOST()) {
+            $this->jsonError(405);
+        }
+        if (!SecurityToken::inst()->checkRequest($request)) {
+            $this->jsonError(400);
+        }
+        $cmsMain = $this->getCMSMain();
+        if (!$cmsMain->canOrganiseTree()) {
+            $this->jsonError(403, _t(
+                CMSMain::class . '.CANT_REORGANISE2',
+                'You do not have permission to rearange the tree. Your change was not saved.'
+            ));
+        }
+        $id = $this->getRequestID($request);
+        if (!is_array(json_decode($request->getBody(), true))) {
+            $this->jsonError(400);
+        }
+        $parentID = $this->getPostedJsonValue($request, 'parentId');
+        $siblingIDs = $this->getPostedJsonValue($request, 'siblingIds');
+        if (!is_int($parentID) || $parentID < 0 || !$this->isValidSiblingList($siblingIDs, $id)) {
+            $this->jsonError(400);
+        }
+
+        /** @var DataObject&Hierarchy $record */
+        $record = $this->getRecordByID($id);
+        $isTopLevelChange = $parentID === 0 || !$record->ParentID;
+        if ($isTopLevelChange && !$cmsMain->canCreateTopLevel()) {
+            $this->jsonError(403, _t(
+                CMSMain::class . '.CANT_REORGANISE_TOPLEVEL',
+                'You do not have permission to alter Top level records. Your change was not saved.'
+            ));
+        }
+        if (!$record->canEdit()) {
+            $this->jsonError(403, _t(
+                CMSMain::class . '.CANT_REORGANISE_PAGE',
+                'You do not have permission to move this page. Your change was not saved.'
+            ));
+        }
+        // CMSMain::savetreenode() leaves this check to the legacy tree on the client.
+        if ($parentID && !$this->getRecordByID($parentID)->canAddChildren()) {
+            $this->jsonError(403, _t(
+                CMSMain::class . '.CANT_REORGANISE_PARENT',
+                'You do not have permission to add or reorder children of this parent. Your change was not saved.'
+            ));
+        }
+
+        try {
+            $this->writeMove($record, $parentID, $siblingIDs);
+        } catch (ValidationException $exception) {
+            // ValidationException::getMessage() adds the record ID and the class to the messages.
+            $messages = array_column($exception->getResult()->getMessages(), 'message');
+            $this->jsonError(400, implode(' ', $messages));
+        }
+        return $this->jsonSuccess(200, [
+            'id' => $id,
+            'parentId' => $parentID,
+            'modifiedIds' => [$id],
+        ]);
+    }
+
+    /**
+     * Check whether the sibling IDs are null, or a list of IDs that has the moved record.
+     */
+    private function isValidSiblingList(mixed $siblingIDs, int $id): bool
+    {
+        if ($siblingIDs === null) {
+            return true;
+        }
+        if (!is_array($siblingIDs) || !array_is_list($siblingIDs) || !in_array($id, $siblingIDs, true)) {
+            return false;
+        }
+        foreach ($siblingIDs as $siblingID) {
+            if (!is_int($siblingID) || $siblingID < 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Write the new parent, then the new sort order.
+     *
+     * Unlike CMSMain::savetreenode(), null sibling IDs put the record last and the update skips a record under another
+     * parent. A new parent gives the record two versions, because the record is written once for the parent and once
+     * for the sort order. The siblings get a direct SQL update, so they get no new version.
+     */
+    private function writeMove(DataObject $record, int $parentID, ?array $siblingIDs): void
+    {
+        /** @var DataObject&Hierarchy $record */
+        if ((int) $record->ParentID !== $parentID) {
+            $record->ParentID = $parentID;
+            $record->write();
+        }
+        $sortField = $record->getSortField();
+        if (!$sortField) {
+            return;
+        }
+        $table = DataObject::getSchema()->baseDataTable($this->getModelClass());
+        if ($siblingIDs === null) {
+            $lastSort = DB::prepared_query(
+                "SELECT MAX(\"$sortField\") FROM \"$table\" WHERE \"ParentID\" = ? AND \"ID\" <> ?",
+                [$parentID, $record->ID]
+            )->value();
+            $record->$sortField = (int) $lastSort + 1;
+            $record->write();
+            return;
+        }
+        // The write hooks of the record see the siblings above it renumbered and those below it not yet, as in
+        // CMSMain::savetreenode().
+        $sort = 0;
+        $siblingSorts = [];
+        foreach ($siblingIDs as $siblingID) {
+            $sort++;
+            if ($siblingID === (int) $record->ID) {
+                $this->updateSiblingSorts($table, $sortField, $parentID, $siblingSorts);
+                $siblingSorts = [];
+                $record->$sortField = $sort;
+                $record->write();
+            } else {
+                $siblingSorts[$siblingID] = $sort;
+            }
+        }
+        $this->updateSiblingSorts($table, $sortField, $parentID, $siblingSorts);
+    }
+
+    /**
+     * Write the sort value of each sibling with one UPDATE per batch.
+     *
+     * The ParentID condition keeps a record that is not a sibling out of the update.
+     *
+     * @param array<int, int> $sortByID New sort value of each sibling, by ID
+     */
+    private function updateSiblingSorts(string $table, string $sortField, int $parentID, array $sortByID): void
+    {
+        foreach (array_chunk($sortByID, PageTreeController::SIBLING_SORT_BATCH_SIZE, true) as $batch) {
+            // Sort values are integer literals, because PostgreSQL won't assign an untyped CASE parameter to an
+            // integer column.
+            $cases = [];
+            $ids = [];
+            foreach ($batch as $id => $sort) {
+                $cases[] = 'WHEN ? THEN ' . (int) $sort;
+                $ids[] = $id;
+            }
+            DB::prepared_query(
+                "UPDATE \"$table\" SET \"$sortField\" = CASE \"ID\" " . implode(' ', $cases) . ' END'
+                . ' WHERE "ID" IN (' . DB::placeholders($ids) . ') AND "ParentID" = ?',
+                array_merge($ids, $ids, [$parentID])
+            );
+        }
+    }
+
+    /**
+     * Add the X-Status header, which the ajaxComplete handler in admin's client/src/legacy/LeftAndMain.js decodes and
+     * shows as a toast.
+     */
+    private function addStatusHeader(HTTPResponse $response, string $message): void
+    {
+        if ($message !== '') {
+            $response->addHeader('X-Status', rawurlencode($message));
+        }
     }
 
     /**
@@ -236,11 +471,72 @@ class PageTreeController extends AdminController
     private function getTreeChildrenCount(DataObject $node): int
     {
         /** @var DataObject&Hierarchy $node */
-        $hiddenClasses = $node->config()->get('hide_from_cms_tree');
-        if (!$hiddenClasses) {
+        if (!$node->config()->get('hide_from_cms_tree')) {
             return $node->numChildren();
         }
-        return $node->stageChildren(true)->exclude('ClassName', $hiddenClasses)->count();
+        if (!array_key_exists($node->ID, $this->treeChildrenCounts)) {
+            $this->prepopulateTreeChildrenCounts([$node]);
+        }
+        return $this->treeChildrenCounts[$node->ID];
+    }
+
+    /**
+     * Count the children without the hide_from_cms_tree classes, with one query for each list of hidden classes.
+     */
+    private function prepopulateTreeChildrenCounts(iterable $nodes): void
+    {
+        $groups = [];
+        foreach ($nodes as $node) {
+            $hiddenClasses = (array) $node->config()->get('hide_from_cms_tree');
+            if ($hiddenClasses) {
+                $key = implode(',', $hiddenClasses);
+                $groups[$key]['hiddenClasses'] = $hiddenClasses;
+                $groups[$key]['ids'][] = (int) $node->ID;
+            }
+        }
+        /** @var DataObject&Hierarchy $singleton */
+        $singleton = DataObject::singleton($this->getModelClass());
+        foreach ($groups as $group) {
+            $parentIDs = $singleton->stageChildren(true, true)
+                ->filter('ParentID', $group['ids'])
+                ->exclude('ClassName', $group['hiddenClasses'])
+                ->column('ParentID');
+            $counts = array_count_values($parentIDs);
+            foreach ($group['ids'] as $id) {
+                $this->treeChildrenCounts[$id] = $counts[$id] ?? 0;
+            }
+        }
+    }
+
+    /**
+     * Fill the caches of the child counts, the version numbers and the edit permissions, so these run no query for each
+     * child.
+     *
+     * A view check of a page with its own viewer groups still runs queries for each child.
+     */
+    private function prepopulateTreeData(SS_List $children): void
+    {
+        $ids = $children->column('ID');
+        if (empty($ids)) {
+            return;
+        }
+        $this->prepopulateTreeChildrenCounts($children);
+        /** @var DataObject&Hierarchy $singleton */
+        $singleton = DataObject::singleton($this->getModelClass());
+        $baseClass = $singleton->getHierarchyBaseClass();
+        $singleton->prepopulateTreeDataCache($ids, [
+            'childrenMethod' => $baseClass::config()->get('tree_children_method'),
+            'numChildrenMethod' => 'numChildren',
+        ]);
+        // This call counts the children again for the whole table and marks the cache complete. A count for $ids alone
+        // caches nothing for a childless record, so each childless record would run a query of its own.
+        Hierarchy::prepopulate_numchildren_cache($baseClass);
+        if (is_a($this->getModelClass(), PermissionCheckable::class, true)) {
+            $checker = $singleton->getPermissionChecker();
+            if ($checker instanceof InheritedPermissions) {
+                $checker->prePopulatePermissionCache(InheritedPermissions::EDIT, $ids);
+            }
+        }
     }
 
     /**
