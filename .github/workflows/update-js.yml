@@ -13,9 +13,9 @@ on:
           - 'prev-major-curr-minor'
           - 'curr-major-curr-minor'
           - 'curr-major-next-minor'
-  # At 9:45 AM UTC, on day 1 of the month, only in February and August
+  # At 9:45 AM UTC, on day 1 of the month, only in January, June, July, and December
   schedule:
-    - cron: '45 9 1 2,8 *'
+    - cron: '45 9 1 1,6,7,12 *'
 
 permissions: {}
 
