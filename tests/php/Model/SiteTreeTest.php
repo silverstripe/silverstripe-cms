@@ -596,6 +596,16 @@ class SiteTreeTest extends SapphireTest
         $this->assertStringEndsWith('changed-on-live/my-staff?stage=Live', $child->getAbsoluteLiveLink());
     }
 
+    public function testAbsoluteLiveLinkForUnpublishedPage()
+    {
+        $page = new SiteTree();
+        $page->Title = 'Never published';
+        $page->write();
+
+        $this->assertSame('', $page->getAbsoluteLiveLink());
+        $this->assertSame('', $page->getAbsoluteLiveLink(false));
+    }
+
     public function testDeleteFromStageOperatesRecursively()
     {
         Config::modify()->set(SiteTree::class, 'enforce_strict_hierarchy', false);
